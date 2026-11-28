@@ -561,15 +561,8 @@ _dplr_inter_chunk_scan_fwd.register_autograd(_backward, setup_context=_setup_con
 
 
 def can_use_triton_dplr_vtiled(chunk_size: int, v_dim: int, k_dim: int, device: torch.device) -> bool:
-    """Inference-only V-tiled + 2x2 K-split scan supporting head_dim up to 128 on sm_75 (T4)."""
-    return bool(
-        HAS_TRITON
-        and device.type == "cuda"
-        and not torch.is_grad_enabled()
-        and 1 <= chunk_size <= 256
-        and 1 <= v_dim <= 128
-        and 1 <= k_dim <= 128
-    )
+    """Disabled by default: T4 sm_75 benchmark showed batched cuBLAS matmul (9.45 ms) beats V-tiled Triton (15.37 ms)."""
+    return False
 
 
 def dplr_inter_chunk_scan(

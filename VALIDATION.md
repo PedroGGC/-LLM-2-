@@ -1,4 +1,36 @@
-# Validação vigente — 27/11/2026
+# Validação vigente — 28/11/2026
+
+## `Lumina-1-4B v2` Stage 2b + Kernels Triton Agrupados + Rodadas 1 & 2 (`Kaggle Tesla T4`, `COMPLETE`)
+
+### 1. Otimização Triton INT4/INT8 Agrupado + `RMSNorm` CUDA (`commits 4782651, 521b0a2`)
+- **Kernel:** `aitherl/lumina-1-4b-v2-triton-opt-bench` (`COMPLETE`, `2.258s`, [triton_opt_bench_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_triton_opt_bench_v1/triton_opt_bench_report.json)).
+- **Paridade GPU real (T4):** INT4 agrupado erro máx. `0.0005–0.0020`, INT8 agrupado `0.0005–0.0010`, `RMSNorm` CUDA **`0.0`**, `dplr_chunked` GQA `matmul` **`1e-7`** (`11.06 ms` em `T=1024`).
+- **Decode `CUDAGraphs Eager` na T4 (`Lumina-1-4B v2`):**
+  - `Lumina-Q4` (`2.725 GiB`): **`31.10 tok/s`** (`2.114 mJ/tok`, kernel INT4 caiu de `28.125 → 12.829 ms/tok` = **`2.19×`**).
+  - `Lumina-Q5` (`3.106 GiB`): **`30.25 tok/s`** (`2.208 mJ/tok`).
+  - `Lumina-Q6` (`3.495 GiB`): **`29.95 tok/s`** (`2.226 mJ/tok`).
+  - `Lumina-Q8` lossless (`4.258 GiB`): **`28.02 tok/s`** (`2.330 mJ/tok` — `1.55×` mais rápido que `Qwen3-4B` FP16 denso!).
+
+### 2. `Lumina-1-4B v2` Stage 2b (`4,92M` tok SFW, `seq=1024`, `LoRA r=32`, `Kaggle 2× T4`, `COMPLETE` em `8h44m`)
+- **Kernel:** `aitherl/lumina-1-4b-v2-stage-2b-longctx` v2 ([lumina_1_4b_v2_stage2b_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_stage2b_v2/lumina_1_4b_v2_stage2b_report.json), checkpoint `lumina_1_4b_v2_stage2b_ckpt/` = `7.583 GiB`).
+- **Treino (`1.200` steps, `180.4 tok/s`):** `total_loss 1.1455 → 0.9420`, `ce 2.8015 → 2.3601`, `kl 0.4421 → 0.3489`.
+- **Contexto Longo (`RULER NIAH`, 10 ex/comp.):** FP16 **`2K=100%, 4K=100%, 8K=90% (+50 pp vs Stage 2a!), 16K=50%`**; `W4A16 Fast`: `2K=100%, 4K=100%, 8K=80%`.
+- **Novo Recorde na T4 (`W4A16 Fast + CUDAGraphs`):** **`34.13 tok/s`**, **`1.917,6 mJ/tok`** *(abaixo de 2 J/tok!)*, `2.729 GiB` pico VRAM; `FP16`: `20.15 tok/s`, `3.184 mJ/tok`.
+- **QA (`100` ex FP16):** `LAMBADA PPL 12.51` (`41%`), `HellaSwag 61.0%`, `ARC-E 76.0%`, `ARC-C 54.0%`, `PIQA 75.0%`, `WinoGrande 56.0%`.
+
+### 3. Rodada 1 (`C1 + C3 + E1`, sobre Stage 2b, `Kaggle 1× T4`)
+- Relatórios: [round1_c1_c3_e1_report.json (C1/C3)](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_round1_v2/round1_c1_c3_e1_report.json) e [round1_c1_c3_e1_report.json (E1 COMPLETE)](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_round1_e1_v2/round1_c1_c3_e1_report.json).
+- **`E1` (`QSA r=4, top=256` + `KV-INT8` em `64K` — APROVADO):** decode `64K` saltou de `2.27 → 12.41 tok/s` (**`5.47×`!**), energia caiu `28.589 → 5.294 mJ/tok` (**`−81.5%`!**), capture `3.74s → 0.79s`, mantendo **`100%` de paridade no `RULER 4K/8K/16K` (`100% / 66.7% / 100%`)**. `qsa256_turbo4` economizou VRAM (`3.589 GiB`, `12.39 tok/s`, `5.069 mJ/tok`), mas caiu no `RULER 4K/8K` (`66.7% / 33.3%`) sem correção QJL.
+- **`C1` (Marchenko–Pastur real vs Curtose — APROVADO):** melhorou `val_nll` e `LAMBADA PPL` em `Q6` (`2.5520 / PPL 12.86` vs `2.5763 / 13.33`) e em `Q5` (`LAMBADA 46.7% / PPL 14.02` vs `43.3% / 14.43`, usando 19 camadas INT8 a menos).
+- **`C3` (`triton_dplr` V-tiled `sm_75` — DESCARTADO):** paridade exata (`1e-7`), mas `15.37 ms` vs `9.45 ms` do cuBLAS `matmul` puro (`0.61×`) → desativado por padrão em `triton_dplr.py`.
+
+### 4. Rodada 2 (`E2 + E3 + E4`, `Kaggle 1× T4`, `COMPLETE` em `3.734s`)
+- Relatório: [round2_e2_e3_e4_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_round2_v1/round2_e2_e3_e4_report.json).
+- **`E2` (`CKDA` $\alpha \in [-1,1], \beta \in [0,2]$ vs `DeltaNet` padrão — APROVADO):** Paridade `len=64` saltou **`52.6% → 100.0%`** (`loss 0.0000`), extrapolação `2×` (`len=128`) **`51.0% → 100.0%`**, e `mod-4` **`27.6% → 52.5%`**, no mesmo tempo exato (`3.7s`) e mesmo estado $O(1)$.
+- **`E3` (`ChainDoRA tt_rank=4` vs `LoRA r=32` — DESCARTADO):** `7.5×` menos params (`2.23M` vs `16.71M`), mas `loss` pior (`1.650` vs `1.349`), `1.67×` mais lento (`77.9s` vs `46.5s`) e mesma VRAM (`8.79` vs `8.84 GiB`).
+- **`E4` (`LLVQ24` Golay 24D vs `E8-240` PTQ — ENCERRADO):** `LLVQ24` (`val_ppl 18.435`) venceu `E8` (`1.65M`), mas as 4 escalas `fp16` elevaram o tamanho para `2.735 GiB` (`4.68 bpw`) — pior que `Lumina-Q4` (`2.676 GiB`, `PPL 17.65`, `34.13 tok/s`).
+
+---
 
 ## Perfis `Lumina-Q8 / Q6 / Q5 / Q4` + `torch.profiler` do Decode (`Kaggle 1× Tesla T4`, `COMPLETE` em `5.536s`)
 
