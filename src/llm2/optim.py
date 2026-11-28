@@ -5,29 +5,78 @@ import math
 import torch
 
 
-import math
+# Polar Express (arXiv:2505.16932) 5-step minimax optimal quintic coefficients for fast orthogonalization.
+_POLAR_EXPRESS_COEFFS = (
+    (8.28721201814563, -23.595886519098837, 17.300387312530933),
+    (4.107059111542203, -2.9478499167379106, 0.5448431082926601),
+    (3.9486908534822946, -2.908902115962949, 0.5518191394370137),
+    (3.3184196573706015, -2.488488024314874, 0.51004894012372),
+    (2.300652019954817, -1.6689039845747493, 0.4188073119525673),
+)
 
 
-def _zeropower_via_newtonschulz5(grad: torch.Tensor, steps: int = 5) -> torch.Tensor:
-    a, b, c = (3.4445, -4.7750, 2.0315)
-    x = grad.bfloat16() if grad.is_cuda else grad.float()
+def _supports_native_bf16(tensor: torch.Tensor) -> bool:
+    if not tensor.is_cuda:
+        return False
+    major, _ = torch.cuda.get_device_capability(tensor.device)
+    return major >= 8 and torch.cuda.is_bf16_supported()
+
+
+def _zeropower_via_newtonschulz5(
+    grad: torch.Tensor,
+    steps: int = 5,
+    *,
+    polar_express: bool = False,
+) -> torch.Tensor:
+    # C5 fix: only use BF16 on Ampere+ (sm_80+); Turing (sm_75 / T4) and CPU run in FP32.
+    x = grad.bfloat16() if _supports_native_bf16(grad) else grad.float()
     transposed = x.size(0) > x.size(1)
     if transposed:
         x = x.mT
     x = x / (x.norm() + 1e-7)
-    for _ in range(steps):
-        aa = x @ x.mT
-        x = a * x + (b * aa + c * (aa @ aa)) @ x
+    if polar_express:
+        for i in range(steps):
+            a, b, c = _POLAR_EXPRESS_COEFFS[min(i, len(_POLAR_EXPRESS_COEFFS) - 1)]
+            aa = x @ x.mT
+            x = a * x + (b * aa + c * (aa @ aa)) @ x
+    else:
+        a, b, c = (3.4445, -4.7750, 2.0315)
+        for _ in range(steps):
+            aa = x @ x.mT
+            x = a * x + (b * aa + c * (aa @ aa)) @ x
     if transposed:
         x = x.mT
     return x.to(dtype=grad.dtype)
 
 
 class MuonAdamW(torch.optim.Optimizer):
-    """Muon (NS-orthogonalized Nesterov) on 2D hidden matrices + decoupled AdamW elsewhere."""
+    """Muon (NS/Polar-Express orthogonalized Nesterov, optional NorMuon) on 2D matrices + AdamW elsewhere."""
 
-    def __init__(self, param_groups, *, lr: float, betas: tuple[float, float], eps: float, momentum: float = 0.95, ns_steps: int = 5):
-        defaults = dict(lr=lr, betas=betas, eps=eps, weight_decay=0.0, momentum=momentum, ns_steps=ns_steps, use_muon=False)
+    def __init__(
+        self,
+        param_groups,
+        *,
+        lr: float,
+        betas: tuple[float, float],
+        eps: float,
+        momentum: float = 0.95,
+        ns_steps: int = 5,
+        polar_express: bool = False,
+        normuon: bool = False,
+        normuon_beta2: float = 0.95,
+    ):
+        defaults = dict(
+            lr=lr,
+            betas=betas,
+            eps=eps,
+            weight_decay=0.0,
+            momentum=momentum,
+            ns_steps=ns_steps,
+            polar_express=polar_express,
+            normuon=normuon,
+            normuon_beta2=normuon_beta2,
+            use_muon=False,
+        )
         super().__init__(param_groups, defaults)
 
     @torch.no_grad()
@@ -42,6 +91,9 @@ class MuonAdamW(torch.optim.Optimizer):
             if group.get("use_muon", False):
                 momentum = group["momentum"]
                 ns_steps = group["ns_steps"]
+                polar_express = bool(group.get("polar_express", False))
+                normuon = bool(group.get("normuon", False))
+                nm_beta2 = float(group.get("normuon_beta2", 0.95))
                 for p in group["params"]:
                     if p.grad is None:
                         continue
@@ -53,7 +105,20 @@ class MuonAdamW(torch.optim.Optimizer):
                         state["momentum_buffer"] = buf
                     buf.lerp_(g, 1.0 - momentum)
                     u = g.lerp(buf, momentum)
-                    u = _zeropower_via_newtonschulz5(u, steps=ns_steps)
+                    u = _zeropower_via_newtonschulz5(u, steps=ns_steps, polar_express=polar_express)
+                    if normuon:
+                        # Row-wise adaptive second-moment normalization preserving global Frobenius norm.
+                        u_f = u.float()
+                        row_v = u_f.pow(2).mean(dim=-1, keepdim=True)
+                        v_buf = state.get("normuon_v")
+                        if v_buf is None:
+                            v_buf = row_v.clone()
+                            state["normuon_v"] = v_buf
+                        else:
+                            v_buf.lerp_(row_v, 1.0 - nm_beta2)
+                        u_normed = u_f / (v_buf.sqrt() + 1e-7)
+                        # Match original Frobenius norm so LR scale stays directly comparable to Muon.
+                        u = (u_normed * (u_f.norm() / (u_normed.norm() + 1e-7))).to(dtype=u.dtype)
                     scale = 0.2 * math.sqrt(max(p.size(0), p.size(1)))
                     if wd != 0.0:
                         p.mul_(1.0 - lr * wd)

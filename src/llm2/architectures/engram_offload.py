@@ -9,12 +9,21 @@ from torch import nn
 from torch.nn import functional as F
 
 
+_HEAD_PRIMES = (
+    (1315423911, 2654435761, 2246822519),
+    (3266489917, 668265263, 374761393),
+    (1640531527, 2166136261, 16777619),
+    (2971215073, 19349663, 83492791),
+)
+
+
 class EngramTableCPU(nn.Module):
     """Static N-gram / factual memory table resident in pinned host CPU RAM (0 bytes VRAM for table weights).
 
-    Computes rolling bigram/trigram hashes of token IDs, performs O(1) CPU lookup into a large
-    host table, transfers only the active token slices asynchronously over PCIe (`non_blocking=True`),
-    and fuses them into the GPU residual stream via a small gated projection.
+    Supports C4 upgrades:
+    - Canonical token-ID remapping (case/whitespace normalization table on CPU)
+    - Multi-head causal 2-gram + 3-gram hashing (`num_heads >= 1`) to suppress collisions
+    - Async PCIe DMA prefetch on a dedicated CUDA copy stream (`prefetch_async` / `consume_prefetch`)
     """
 
     def __init__(
@@ -25,13 +34,23 @@ class EngramTableCPU(nn.Module):
         *,
         pin_memory: bool = True,
         dtype: torch.dtype = torch.float16,
+        num_heads: int = 1,
+        use_trigram: bool = False,
+        canonical_map: torch.Tensor | None = None,
     ):
         super().__init__()
         if num_entries < 16 or engram_dim < 8:
             raise ValueError("EngramTableCPU requires num_entries >= 16 and engram_dim >= 8")
+        if num_heads < 1 or num_heads > len(_HEAD_PRIMES):
+            raise ValueError(f"num_heads must be in [1, {len(_HEAD_PRIMES)}]")
         self.num_entries = int(num_entries)
         self.engram_dim = int(engram_dim)
         self.d_model = int(d_model)
+        self.num_heads = int(num_heads)
+        self.use_trigram = bool(use_trigram)
+        self.canonical_map = (
+            canonical_map.detach().to(device="cpu", dtype=torch.int64) if canonical_map is not None else None
+        )
         # Keep the massive table off-GPU in host RAM (not registered as a GPU parameter/buffer).
         table = torch.randn(self.num_entries, self.engram_dim, dtype=torch.float32) * 0.02
         table = table.to(dtype=dtype)
@@ -42,6 +61,7 @@ class EngramTableCPU(nn.Module):
         self.gate = nn.Linear(self.d_model, 1, bias=True)
         nn.init.normal_(self.proj.weight, std=0.02)
         nn.init.constant_(self.gate.bias, -2.0)
+        self._copy_stream = None
 
     def host_table_bytes(self) -> int:
         return int(self.host_table.numel() * self.host_table.element_size())
@@ -49,22 +69,63 @@ class EngramTableCPU(nn.Module):
     def gpu_param_bytes(self) -> int:
         return int(sum(p.numel() * p.element_size() for p in self.parameters()))
 
-    def hash_ngrams(self, token_ids: torch.Tensor) -> torch.Tensor:
-        """Deterministic causal bigram hash indices in [0, num_entries)."""
-        ids_cpu = token_ids.detach().to(device="cpu", dtype=torch.int64)
-        prev = F.pad(ids_cpu[:, :-1], (1, 0), value=0)
-        hashed = ((ids_cpu * 1315423911) ^ (prev * 2654435761)) & 0x7FFFFFFF
-        return hashed % self.num_entries
+    def _canonicalize(self, ids_cpu: torch.Tensor) -> torch.Tensor:
+        if self.canonical_map is None:
+            return ids_cpu
+        clamped = ids_cpu.clamp(0, self.canonical_map.numel() - 1)
+        return self.canonical_map[clamped]
 
-    def forward(self, hidden: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
+    def hash_ngrams(self, token_ids: torch.Tensor) -> torch.Tensor:
+        """Deterministic causal bigram/trigram hash indices in [0, num_entries).
+        Returns [B, T] when num_heads==1, or [B, T, num_heads] when num_heads>1.
+        """
+        ids_cpu = self._canonicalize(token_ids.detach().to(device="cpu", dtype=torch.int64))
+        prev1 = F.pad(ids_cpu[:, :-1], (1, 0), value=0)
+        prev2 = F.pad(ids_cpu[:, :-2], (2, 0), value=0) if self.use_trigram else None
+        heads = []
+        for h in range(self.num_heads):
+            p0, p1, p2 = _HEAD_PRIMES[h]
+            val = (ids_cpu * p0) ^ (prev1 * p1)
+            if prev2 is not None:
+                val = val ^ (prev2 * p2)
+            heads.append((val & 0x7FFFFFFF) % self.num_entries)
+        return heads[0] if self.num_heads == 1 else torch.stack(heads, dim=-1)
+
+    def _lookup_cpu(self, token_ids: torch.Tensor) -> torch.Tensor:
         idx_cpu = self.hash_ngrams(token_ids)
-        # Gather active rows on CPU, then stream only the tiny [B, T, engram_dim] slice over PCIe.
-        fetched_cpu = F.embedding(idx_cpu, self.host_table)
+        fetched = F.embedding(idx_cpu, self.host_table)
+        if self.num_heads > 1:
+            fetched = fetched.mean(dim=-2)
+        return fetched
+
+    def prefetch_async(self, token_ids: torch.Tensor, device: torch.device) -> tuple[torch.Tensor, object | None]:
+        """Lookup on CPU and issue non-blocking PCIe H2D copy on a dedicated CUDA stream."""
+        fetched_cpu = self._lookup_cpu(token_ids)
         proj_dtype = self.proj.weight.dtype
-        fetched_gpu = fetched_cpu.to(device=hidden.device, dtype=proj_dtype, non_blocking=True)
+        if device.type == "cuda":
+            if self._copy_stream is None:
+                self._copy_stream = torch.cuda.Stream(device=device)
+            if not fetched_cpu.is_pinned():
+                fetched_cpu = fetched_cpu.pin_memory()
+            with torch.cuda.stream(self._copy_stream):
+                fetched_gpu = fetched_cpu.to(device=device, dtype=proj_dtype, non_blocking=True)
+                ev = torch.cuda.Event()
+                ev.record(self._copy_stream)
+            return fetched_gpu, ev
+        return fetched_cpu.to(device=device, dtype=proj_dtype), None
+
+    def consume_prefetch(self, hidden: torch.Tensor, handle: tuple[torch.Tensor, object | None]) -> torch.Tensor:
+        """Wait on prefetch event (zero CPU stall) and fuse into GPU residual stream."""
+        fetched_gpu, ev = handle
+        if ev is not None and hidden.device.type == "cuda":
+            torch.cuda.current_stream(hidden.device).wait_event(ev)
         projected = self.proj(fetched_gpu)
         alpha = torch.sigmoid(self.gate(hidden.to(self.gate.weight.dtype)))
         return hidden + (alpha * projected).to(hidden.dtype)
+
+    def forward(self, hidden: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
+        handle = self.prefetch_async(token_ids, hidden.device)
+        return self.consume_prefetch(hidden, handle)
 
 
 def benchmark_semi_structured_24(

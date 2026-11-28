@@ -83,6 +83,154 @@ if HAS_TRITON:
         tl.store(out_ptr + offs_n, acc, mask=mask_n)
 
     @triton.jit
+    def _quarot_int4_matvec_u32_kernel(
+        x_ptr,
+        w_u32_ptr,
+        s_ptr,
+        bias_ptr,
+        out_ptr,
+        N: tl.constexpr,
+        K: tl.constexpr,
+        G_U32: tl.constexpr,
+        GROUPS_PER_TILE: tl.constexpr,
+        HAS_BIAS: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_KU: tl.constexpr,
+    ):
+        """C6: Coalesced 32-bit INT4 weight loads (8 weights/word) with group-aligned scale reduction."""
+        pid_n = tl.program_id(0)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_n = offs_n < N
+        k_u32 = K // 8
+        n_groups = k_u32 // G_U32
+
+        acc_g = tl.zeros((BLOCK_N, GROUPS_PER_TILE), dtype=tl.float32)
+        for g0 in range(0, n_groups, GROUPS_PER_TILE):
+            offs_g = g0 + tl.arange(0, GROUPS_PER_TILE)
+            mask_g = offs_g < n_groups
+            s = tl.load(
+                s_ptr + offs_n[:, None] * n_groups + offs_g[None, :],
+                mask=mask_n[:, None] & mask_g[None, :],
+                other=0.0,
+                eviction_policy="evict_first",
+            ).to(tl.float32)
+
+            offs_ku = g0 * G_U32 + tl.arange(0, BLOCK_KU)
+            mask_ku = offs_ku < k_u32
+            base_k = offs_ku * 8
+
+            w = tl.load(
+                w_u32_ptr + offs_n[:, None] * k_u32 + offs_ku[None, :],
+                mask=mask_n[:, None] & mask_ku[None, :],
+                other=-2004318072,  # 0x88888888 -> zero after -8 offset
+                eviction_policy="evict_first",
+            )
+
+            x0 = tl.load(x_ptr + base_k + 0, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x1 = tl.load(x_ptr + base_k + 1, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x2 = tl.load(x_ptr + base_k + 2, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x3 = tl.load(x_ptr + base_k + 3, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x4 = tl.load(x_ptr + base_k + 4, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x5 = tl.load(x_ptr + base_k + 5, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x6 = tl.load(x_ptr + base_k + 6, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x7 = tl.load(x_ptr + base_k + 7, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+
+            prod = (
+                (((w >> 0) & 0x0F) - 8).to(tl.float32) * x0[None, :]
+                + (((w >> 4) & 0x0F) - 8).to(tl.float32) * x1[None, :]
+                + (((w >> 8) & 0x0F) - 8).to(tl.float32) * x2[None, :]
+                + (((w >> 12) & 0x0F) - 8).to(tl.float32) * x3[None, :]
+                + (((w >> 16) & 0x0F) - 8).to(tl.float32) * x4[None, :]
+                + (((w >> 20) & 0x0F) - 8).to(tl.float32) * x5[None, :]
+                + (((w >> 24) & 0x0F) - 8).to(tl.float32) * x6[None, :]
+                + (((w >> 28) & 0x0F) - 8).to(tl.float32) * x7[None, :]
+            )
+            prod_g = tl.reshape(prod, (BLOCK_N, GROUPS_PER_TILE, G_U32))
+            acc_g += tl.sum(prod_g, axis=2) * s
+
+        acc = tl.sum(acc_g, axis=1)
+        if HAS_BIAS:
+            bias = tl.load(bias_ptr + offs_n, mask=mask_n, other=0.0).to(tl.float32)
+            acc += bias
+        tl.store(out_ptr + offs_n, acc, mask=mask_n)
+
+    @triton.jit
+    def _quarot_int4_swiglu_matvec_kernel(
+        x_ptr,
+        wg_u32_ptr,
+        sg_ptr,
+        wu_u32_ptr,
+        su_ptr,
+        out_ptr,
+        N: tl.constexpr,
+        K: tl.constexpr,
+        G_U32: tl.constexpr,
+        GROUPS_PER_TILE: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+        BLOCK_KU: tl.constexpr,
+    ):
+        """C6: Fused SiLU(gate_proj(x)) * up_proj(x) with single x L2 read and 32-bit INT4 loads."""
+        pid_n = tl.program_id(0)
+        offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask_n = offs_n < N
+        k_u32 = K // 8
+        n_groups = k_u32 // G_U32
+
+        acc_g = tl.zeros((BLOCK_N, GROUPS_PER_TILE), dtype=tl.float32)
+        acc_u = tl.zeros((BLOCK_N, GROUPS_PER_TILE), dtype=tl.float32)
+        for g0 in range(0, n_groups, GROUPS_PER_TILE):
+            offs_g = g0 + tl.arange(0, GROUPS_PER_TILE)
+            mask_g = offs_g < n_groups
+            mask_ng = mask_n[:, None] & mask_g[None, :]
+            sg = tl.load(sg_ptr + offs_n[:, None] * n_groups + offs_g[None, :], mask=mask_ng, other=0.0, eviction_policy="evict_first").to(tl.float32)
+            su = tl.load(su_ptr + offs_n[:, None] * n_groups + offs_g[None, :], mask=mask_ng, other=0.0, eviction_policy="evict_first").to(tl.float32)
+
+            offs_ku = g0 * G_U32 + tl.arange(0, BLOCK_KU)
+            mask_ku = offs_ku < k_u32
+            base_k = offs_ku * 8
+            mask_nk = mask_n[:, None] & mask_ku[None, :]
+
+            x0 = tl.load(x_ptr + base_k + 0, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x1 = tl.load(x_ptr + base_k + 1, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x2 = tl.load(x_ptr + base_k + 2, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x3 = tl.load(x_ptr + base_k + 3, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x4 = tl.load(x_ptr + base_k + 4, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x5 = tl.load(x_ptr + base_k + 5, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x6 = tl.load(x_ptr + base_k + 6, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+            x7 = tl.load(x_ptr + base_k + 7, mask=mask_ku, other=0.0, eviction_policy="evict_last").to(tl.float32)
+
+            wg = tl.load(wg_u32_ptr + offs_n[:, None] * k_u32 + offs_ku[None, :], mask=mask_nk, other=-2004318072, eviction_policy="evict_first")
+            pg = (
+                (((wg >> 0) & 0x0F) - 8).to(tl.float32) * x0[None, :]
+                + (((wg >> 4) & 0x0F) - 8).to(tl.float32) * x1[None, :]
+                + (((wg >> 8) & 0x0F) - 8).to(tl.float32) * x2[None, :]
+                + (((wg >> 12) & 0x0F) - 8).to(tl.float32) * x3[None, :]
+                + (((wg >> 16) & 0x0F) - 8).to(tl.float32) * x4[None, :]
+                + (((wg >> 20) & 0x0F) - 8).to(tl.float32) * x5[None, :]
+                + (((wg >> 24) & 0x0F) - 8).to(tl.float32) * x6[None, :]
+                + (((wg >> 28) & 0x0F) - 8).to(tl.float32) * x7[None, :]
+            )
+            acc_g += tl.sum(tl.reshape(pg, (BLOCK_N, GROUPS_PER_TILE, G_U32)), axis=2) * sg
+
+            wu = tl.load(wu_u32_ptr + offs_n[:, None] * k_u32 + offs_ku[None, :], mask=mask_nk, other=-2004318072, eviction_policy="evict_first")
+            pu = (
+                (((wu >> 0) & 0x0F) - 8).to(tl.float32) * x0[None, :]
+                + (((wu >> 4) & 0x0F) - 8).to(tl.float32) * x1[None, :]
+                + (((wu >> 8) & 0x0F) - 8).to(tl.float32) * x2[None, :]
+                + (((wu >> 12) & 0x0F) - 8).to(tl.float32) * x3[None, :]
+                + (((wu >> 16) & 0x0F) - 8).to(tl.float32) * x4[None, :]
+                + (((wu >> 20) & 0x0F) - 8).to(tl.float32) * x5[None, :]
+                + (((wu >> 24) & 0x0F) - 8).to(tl.float32) * x6[None, :]
+                + (((wu >> 28) & 0x0F) - 8).to(tl.float32) * x7[None, :]
+            )
+            acc_u += tl.sum(tl.reshape(pu, (BLOCK_N, GROUPS_PER_TILE, G_U32)), axis=2) * su
+
+        g_val = tl.sum(acc_g, axis=1)
+        u_val = tl.sum(acc_u, axis=1)
+        out_val = (g_val * tl.sigmoid(g_val)) * u_val
+        tl.store(out_ptr + offs_n, out_val, mask=mask_n)
+
+    @triton.jit
     def _quarot_int4_matvec_kernel(
         x_ptr,
         w_ptr,
@@ -623,3 +771,113 @@ def int8_group_linear(
                 )
         return out
     return _int8_group_pytorch_linear(x, qweight, weight_scale, bias, group_size)
+
+
+def quarot_int4_linear_u32(
+    x: torch.Tensor,
+    packed_weight: torch.Tensor,
+    weight_scale: torch.Tensor,
+    bias: torch.Tensor | None,
+    group_size: int,
+    *,
+    use_triton: bool = True,
+) -> torch.Tensor:
+    """C6: Coalesced 32-bit INT4 matvec (8 weights/word) for m==1 inference; falls back cleanly otherwise."""
+    in_features = x.shape[-1]
+    g_u32 = group_size // 8
+    if (
+        use_triton
+        and not x.requires_grad
+        and x.numel() == in_features
+        and can_use_triton_quarot(in_features, group_size, x.device)
+        and in_features % 8 == 0
+        and group_size % 8 == 0
+        and _is_power_of_two(g_u32)
+    ):
+        out_features = packed_weight.shape[0]
+        k_u32 = in_features // 8
+        block_ku = 32 if k_u32 >= 32 else (16 if k_u32 >= 16 else g_u32)
+        if g_u32 <= block_ku and (block_ku % g_u32 == 0):
+            x_2d = x.reshape(1, in_features).contiguous()
+            w_u32 = packed_weight.contiguous().view(torch.int32)
+            s_c = weight_scale.contiguous()
+            has_bias = bias is not None
+            b_c = bias.contiguous() if has_bias else s_c
+            out = torch.empty((*x.shape[:-1], out_features), device=x.device, dtype=x.dtype)
+            block_n = 8 if out_features >= 128 else 4
+            grid = (triton.cdiv(out_features, block_n),)
+            with torch.cuda.device(x.device):
+                _quarot_int4_matvec_u32_kernel[grid](
+                    x_2d,
+                    w_u32,
+                    s_c,
+                    b_c,
+                    out,
+                    N=out_features,
+                    K=in_features,
+                    G_U32=g_u32,
+                    GROUPS_PER_TILE=block_ku // g_u32,
+                    HAS_BIAS=has_bias,
+                    BLOCK_N=block_n,
+                    BLOCK_KU=block_ku,
+                    num_warps=4,
+                )
+            return out
+    return quarot_int4_linear(x, packed_weight, weight_scale, bias, group_size, use_triton=use_triton)
+
+
+def quarot_int4_swiglu_linear(
+    x: torch.Tensor,
+    gate_packed: torch.Tensor,
+    gate_scale: torch.Tensor,
+    up_packed: torch.Tensor,
+    up_scale: torch.Tensor,
+    group_size: int,
+    *,
+    use_triton: bool = True,
+) -> torch.Tensor:
+    """C6: Fused SiLU(gate(x)) * up(x) in a single INT4 u32 matvec kernel for m==1 decode."""
+    in_features = x.shape[-1]
+    g_u32 = group_size // 8
+    if (
+        use_triton
+        and not x.requires_grad
+        and x.numel() == in_features
+        and can_use_triton_quarot(in_features, group_size, x.device)
+        and in_features % 8 == 0
+        and group_size % 8 == 0
+        and _is_power_of_two(g_u32)
+    ):
+        out_features = gate_packed.shape[0]
+        k_u32 = in_features // 8
+        block_ku = 32 if k_u32 >= 32 else (16 if k_u32 >= 16 else g_u32)
+        if g_u32 <= block_ku and (block_ku % g_u32 == 0):
+            x_2d = x.reshape(1, in_features).contiguous()
+            wg_u32 = gate_packed.contiguous().view(torch.int32)
+            wu_u32 = up_packed.contiguous().view(torch.int32)
+            sg_c = gate_scale.contiguous()
+            su_c = up_scale.contiguous()
+            out = torch.empty((*x.shape[:-1], out_features), device=x.device, dtype=x.dtype)
+            block_n = 8 if out_features >= 128 else 4
+            grid = (triton.cdiv(out_features, block_n),)
+            with torch.cuda.device(x.device):
+                _quarot_int4_swiglu_matvec_kernel[grid](
+                    x_2d,
+                    wg_u32,
+                    sg_c,
+                    wu_u32,
+                    su_c,
+                    out,
+                    N=out_features,
+                    K=in_features,
+                    G_U32=g_u32,
+                    GROUPS_PER_TILE=block_ku // g_u32,
+                    BLOCK_N=block_n,
+                    BLOCK_KU=block_ku,
+                    num_warps=4,
+                )
+            return out
+    g = quarot_int4_linear(x, gate_packed, gate_scale, None, group_size, use_triton=use_triton)
+    u = quarot_int4_linear(x, up_packed, up_scale, None, group_size, use_triton=use_triton)
+    return (torch.nn.functional.silu(g.float()) * u.float()).to(x.dtype)
+
