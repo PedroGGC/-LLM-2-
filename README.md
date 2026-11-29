@@ -75,28 +75,3 @@ Veja o inventário completo (incluindo experimentos **descartados empiricamente*
 ```
 
 ---
-
-## ⚡ Início Rápido
-
-### Instalação & Testes
-```bash
-pip install -e ".[dev]"
-python -m pytest -q                  # Suíte completa em CPU
-python -m pytest -q -m cuda          # Testes dedicados em GPU CUDA
-```
-
-### Stage 3 do `Lumina-1-4B v2` na Colab A100 (`OPD` com `Qwen3-14B` + `MTP`)
-```bash
-export HF_TOKEN="hf_..."
-export LUMINA_STAGE2B_CKPT="/content/lumina_1_4b_v2_stage2b_ckpt"
-export LUMINA_STAGE3_OUT="/content/lumina_1_4b_v2_stage3_final_ckpt"
-python scripts/lumina_1_4b_v2_stage3_opd_mtp_a100.py
-```
-
----
-
-## 🔬 Limitações Conhecidas e Próximos Passos
-
-1. **Stage 3 (`02/12/2026`, Colab A100):** rodar `OPD` contra `Qwen/Qwen3-14B` + 1 camada `TiedMTPHead` para elevar `LAMBADA` e `GSM8K` e congelar o `Lumina-1-4B`.
-2. **Escala do `E7` (`ReLU² + Fenwick + 2 KV`):** os ganhos da Rodada 3 foram medidos em `30M FP32` (`300` passos) e serão revalidados em `BF16` na A100 ao iniciar o **`Lumina 2` (`8B–14B` multimodal)**.
-3. **Sem promessas sem benchmark:** todos os números de eficiência, memória e qualidade dependem do hardware e precisão testados (detalhes e ressalvas em [`VALIDATION.md`](VALIDATION.md)).
