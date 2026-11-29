@@ -168,7 +168,8 @@ def train_tied_mtp_head(
     """Train 1-layer weight-tied MTP head (predicts t+2 from h_t) with student frozen."""
     student.eval()
     student.requires_grad_(False)
-    student.to(device=device, dtype=torch.bfloat16)
+    # Keep student in FP32 so autocast(bf16) handles all mixed-precision ops cleanly without Float/BF16 mismatches.
+    student.to(device=device, dtype=torch.float32)
 
     mtp = TiedMTPHead(student.config.d_model, student.lm_head, norm_eps=student.config.norm_eps).to(
         device=device, dtype=torch.float32
@@ -200,7 +201,7 @@ def train_tied_mtp_head(
             dt = max(1e-3, time.perf_counter() - t0)
             print(f"[MTP] step {step+1}/{steps} | ce_t2={losses[-1]:.4f} | {(step+1)/dt:.2f} step/s", flush=True)
 
-    mtp.eval().to(dtype=torch.bfloat16)
+    mtp.eval()
     return mtp, {
         "mtp_params": sum(p.numel() for p in mtp.parameters()),
         "steps": steps,
