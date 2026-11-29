@@ -284,8 +284,8 @@ class ResearchConfig:
             raise ValueError("fractal_swa_rope requires fractal_hybrid_swa=True")
         if self.fractal_swa_global and not self.fractal_hybrid_swa:
             raise ValueError("fractal_swa_global requires fractal_hybrid_swa=True")
-        if self.fractal_kv_quant not in ("none", "fp8", "int4"):
-            raise ValueError("fractal_kv_quant must be none|fp8|int4")
+        if self.fractal_kv_quant not in ("none", "fp8", "int4", "turbo4", "turbo4_qjl"):
+            raise ValueError("fractal_kv_quant must be none|fp8|int4|turbo4|turbo4_qjl")
         if self.fractal_kv_quant != "none" and not self.fractal_hybrid_swa:
             raise ValueError("fractal_kv_quant requires fractal_hybrid_swa=True")
         if self.fractal_head_dim < 0 or (self.fractal_head_dim > 0 and self.fractal_head_dim % 2 != 0):

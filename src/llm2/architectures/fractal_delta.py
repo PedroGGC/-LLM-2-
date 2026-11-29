@@ -197,7 +197,7 @@ class SWAState:
 
 
 def _quantize_kv_cache(t: torch.Tensor, mode: str) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """Symmetric per-token-head KV cache compression ('none'|'fp8'|'int4'|'turbo4') for global/SWA layers."""
+    """Symmetric per-token-head KV cache compression ('none'|'fp8'|'int4'|'turbo4'|'turbo4_qjl') for global/SWA layers."""
     if mode == "none" or t.shape[2] == 0:
         return t, None
     f = t.float()
@@ -209,17 +209,43 @@ def _quantize_kv_cache(t: torch.Tensor, mode: str) -> tuple[torch.Tensor, torch.
         scale = (f.abs().amax(dim=-1, keepdim=True) / 7.0).clamp_min(1e-6)
         q = (f / scale).round().clamp(-7.0, 7.0).to(torch.int8)
         return pack_int4_signed(q), scale.to(torch.float16).contiguous()
+    if mode == "turbo4_qjl":
+        d = f.shape[-1]
+        scale = (f.abs().amax(dim=-1, keepdim=True) / 7.0).clamp_min(1e-6)
+        q = (f / scale).round().clamp(-7.0, 7.0).to(torch.int8)
+        r = f - q.float() * scale
+        shifts = torch.arange(8, device=f.device, dtype=torch.uint8)
+        bits = (r >= 0).to(torch.uint8).reshape(*f.shape[:-1], d // 8, 8)
+        sign_bytes = (bits << shifts).sum(dim=-1).to(torch.uint8)
+        qjl_coeff = (math.sqrt(math.pi / 2.0) * r.norm(dim=-1, keepdim=True) / math.sqrt(float(d))).to(torch.float16)
+        coeff_bytes = qjl_coeff.contiguous().view(torch.uint8)
+        packed = torch.cat((pack_int4_signed(q), sign_bytes, coeff_bytes), dim=-1).contiguous()
+        return packed, scale.to(torch.float16).contiguous()
     raise ValueError(f"unsupported kv_quant mode: {mode}")
 
 
 def _dequantize_kv_cache(q: torch.Tensor, scale: torch.Tensor | None, mode: str, dtype: torch.dtype) -> torch.Tensor:
-    """Reconstruct KV cache back to target compute dtype before SDPA (exact int8/int4 -> compute dtype)."""
+    """Reconstruct KV cache back to target compute dtype before SDPA (exact int8/int4/turbo4_qjl -> compute dtype)."""
     if mode == "none" or scale is None or q.shape[2] == 0:
         return q if q.dtype == dtype else q.to(dtype)
     if mode == "fp8":
         return q.to(dtype) * scale.to(dtype)
     if mode in ("int4", "turbo4"):
         return unpack_int4_signed(q).to(dtype) * scale.to(dtype)
+    if mode == "turbo4_qjl":
+        # Payload layout: [int4_bytes (D//2), qjl_sign_bytes (D//8), fp16_coeff (2 bytes)]
+        total_b = q.shape[-1] - 2
+        d = (total_b * 8) // 5
+        n_int4 = d // 2
+        n_qjl = d // 8
+        q_bytes = q[..., :n_int4]
+        s_bytes = q[..., n_int4 : n_int4 + n_qjl]
+        c_bytes = q[..., n_int4 + n_qjl :]
+        base = unpack_int4_signed(q_bytes).float() * scale.float()
+        shifts = torch.arange(8, device=q.device, dtype=torch.uint8)
+        signs = (((s_bytes.unsqueeze(-1) >> shifts) & 1).float() * 2.0 - 1.0).reshape(*q.shape[:-1], d)
+        coeff = c_bytes.contiguous().view(torch.float16).float()
+        return (base + coeff * signs).to(dtype)
     raise ValueError(f"unsupported kv_quant mode: {mode}")
 
 
@@ -417,10 +443,12 @@ class SlidingWindowGQACell(nn.Module):
         return self._turbo_h
 
     def _stored_dim(self) -> int:
+        if self.kv_quant == "turbo4_qjl":
+            return self.head_dim // 2 + self.head_dim // 8 + 2
         return self.head_dim // 2 if self.kv_quant in ("int4", "turbo4") else self.head_dim
 
     def _stored_dtype(self, compute_dtype: torch.dtype) -> torch.dtype:
-        if self.kv_quant in ("int4", "turbo4"):
+        if self.kv_quant in ("int4", "turbo4", "turbo4_qjl"):
             return torch.uint8
         if self.kv_quant == "fp8":
             return torch.int8
@@ -710,7 +738,7 @@ class SlidingWindowGQACell(nn.Module):
                 q = _apply_split_half_rope(q.float(), angles).to(k.dtype)
                 k = _apply_split_half_rope(k.float(), angles).to(k.dtype)
 
-        turbo_h = self._get_turbo_hadamard(k.device, k.dtype) if self.kv_quant == "turbo4" else None
+        turbo_h = self._get_turbo_hadamard(k.device, k.dtype) if self.kv_quant in ("turbo4", "turbo4_qjl") else None
         if turbo_h is not None:
             q = torch.matmul(q, turbo_h)
             k = torch.matmul(k, turbo_h)

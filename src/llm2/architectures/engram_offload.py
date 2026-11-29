@@ -62,6 +62,7 @@ class EngramTableCPU(nn.Module):
         nn.init.normal_(self.proj.weight, std=0.02)
         nn.init.constant_(self.gate.bias, -2.0)
         self._copy_stream = None
+        self._pinned_stage: torch.Tensor | None = None
 
     def host_table_bytes(self) -> int:
         return int(self.host_table.numel() * self.host_table.element_size())
@@ -99,16 +100,22 @@ class EngramTableCPU(nn.Module):
         return fetched
 
     def prefetch_async(self, token_ids: torch.Tensor, device: torch.device) -> tuple[torch.Tensor, object | None]:
-        """Lookup on CPU and issue non-blocking PCIe H2D copy on a dedicated CUDA stream."""
+        """Lookup on CPU into a pre-allocated pinned staging buffer and issue async PCIe H2D copy."""
         fetched_cpu = self._lookup_cpu(token_ids)
         proj_dtype = self.proj.weight.dtype
         if device.type == "cuda":
             if self._copy_stream is None:
                 self._copy_stream = torch.cuda.Stream(device=device)
-            if not fetched_cpu.is_pinned():
-                fetched_cpu = fetched_cpu.pin_memory()
+            # Reuse pre-allocated pinned staging buffer to avoid per-token pin_memory() page-lock syscalls.
+            if (
+                self._pinned_stage is None
+                or self._pinned_stage.shape != fetched_cpu.shape
+                or self._pinned_stage.dtype != fetched_cpu.dtype
+            ):
+                self._pinned_stage = torch.empty_like(fetched_cpu, pin_memory=True)
+            self._pinned_stage.copy_(fetched_cpu)
             with torch.cuda.stream(self._copy_stream):
-                fetched_gpu = fetched_cpu.to(device=device, dtype=proj_dtype, non_blocking=True)
+                fetched_gpu = self._pinned_stage.to(device=device, dtype=proj_dtype, non_blocking=True)
                 ev = torch.cuda.Event()
                 ev.record(self._copy_stream)
             return fetched_gpu, ev

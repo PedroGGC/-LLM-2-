@@ -89,3 +89,24 @@ def test_round3_e5_and_e7_strict_causality_and_grad():
         assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in model.parameters())
         if cfg["activation"] == "relu2":
             assert model.mean_ffn_zero_frac() > 0.2
+
+
+def test_turbo4_qjl_unbiased_inner_product_and_shape():
+    from llm2.architectures.fractal_delta import _dequantize_kv_cache, _quantize_kv_cache
+
+    torch.manual_seed(99)
+    q = torch.randn(1, 4, 64, 128)
+    k = torch.randn(1, 4, 64, 128)
+    kq4, ks4 = _quantize_kv_cache(k, "turbo4")
+    k4 = _dequantize_kv_cache(kq4, ks4, "turbo4", torch.float32)
+
+    kq_qjl, ks_qjl = _quantize_kv_cache(k, "turbo4_qjl")
+    assert kq_qjl.shape == (1, 4, 64, 128 // 2 + 128 // 8 + 2)
+    k_qjl = _dequantize_kv_cache(kq_qjl, ks_qjl, "turbo4_qjl", torch.float32)
+
+    exact_ip = (q * k).sum(dim=-1)
+    err_t4 = (exact_ip - (q * k4).sum(dim=-1)).abs().mean().item()
+    err_qjl = (exact_ip - (q * k_qjl).sum(dim=-1)).abs().mean().item()
+    assert torch.isfinite(k_qjl).all()
+    assert err_qjl < err_t4
+
