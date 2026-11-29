@@ -30,6 +30,7 @@ image = (
         "kaggle",
         "einops",
     )
+    .pip_install("six")
     .add_local_dir("src", remote_path="/workspace/src")
     .add_local_dir("scripts", remote_path="/workspace/scripts")
 )
