@@ -182,11 +182,12 @@ def train_tied_mtp_head(
         seq = next(batches).to(device=device)
         x = seq[:, :-2]
         y_t2 = seq[:, 2:]
-        with torch.no_grad(), torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-            out = student(x, return_hidden=True)
+        use_amp = device.type == "cuda"
+        with torch.no_grad(), torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
+            out = student(x, return_logits=False)
             hidden = out.hidden_states.detach()
         opt.zero_grad(set_to_none=True)
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
             logits_t2 = mtp(hidden)
         loss = F.cross_entropy(logits_t2.float().reshape(-1, logits_t2.size(-1)), y_t2.reshape(-1))
         if not torch.isfinite(loss):
@@ -411,31 +412,42 @@ def main() -> None:
     pool = build_prompt_pool(tokenizer, n_prompts=max(1024, opd_steps * 4), prompt_len=192)
 
     t_start = time.perf_counter()
-    # Phase A: On-Policy Distillation against Qwen3-14B
-    teacher = load_teacher(teacher_id, device=device)
-    opd_batches = iter_prompt_batches(pool, batch_size=4, seed=2026)
-    opd_res = run_on_policy_distill(
-        teacher,
-        student,
-        opd_batches,
-        dev0=device,
-        dev1=device,
-        max_steps=opd_steps,
-        rollout_tokens=32,
-        sample_temperature=0.8,
-        kl_temperature=1.0,
-        kl_topk=128,
-        lr=3e-5,
-        precision="bf16",
-        logit_chunk_tokens=128,
-        freeze_deltanet_proj=True,
-        lora_rank=32,
-        lora_alpha=64.0,
-        log_every=20,
-    )
-    del teacher
-    gc.collect()
-    torch.cuda.empty_cache()
+    # Phase A: On-Policy Distillation against Qwen3-14B (with immediate checkpoint save)
+    ckpt_out.mkdir(parents=True, exist_ok=True)
+    opd_marker = ckpt_out / "opd_result.json"
+    if opd_marker.exists() and (ckpt_out / "model.safetensors").exists():
+        print(f"[OPD] Resuming from saved Phase A checkpoint in {ckpt_out}", flush=True)
+        load_model(student, str(ckpt_out / "model.safetensors"), strict=True)
+        opd_res = json.loads(opd_marker.read_text(encoding="utf-8"))
+    else:
+        teacher = load_teacher(teacher_id, device=device)
+        opd_batches = iter_prompt_batches(pool, batch_size=4, seed=2026)
+        opd_res = run_on_policy_distill(
+            teacher,
+            student,
+            opd_batches,
+            dev0=device,
+            dev1=device,
+            max_steps=opd_steps,
+            rollout_tokens=32,
+            sample_temperature=0.8,
+            kl_temperature=1.0,
+            kl_topk=128,
+            lr=3e-5,
+            precision="bf16",
+            logit_chunk_tokens=128,
+            freeze_deltanet_proj=True,
+            lora_rank=32,
+            lora_alpha=64.0,
+            log_every=20,
+        )
+        del teacher
+        gc.collect()
+        torch.cuda.empty_cache()
+        # Persist Phase A weights immediately so OPD progress is never lost
+        save_model(student.to(dtype=torch.float16), str(ckpt_out / "model.safetensors"))
+        opd_marker.write_text(json.dumps(opd_res, indent=2), encoding="utf-8")
+        print(f"[OPD] Saved Phase A checkpoint to {ckpt_out}", flush=True)
 
     # Phase B: 1-Layer Weight-Tied MTP Head
     mtp_head, mtp_res = train_tied_mtp_head(student, pool, device=device, steps=mtp_steps, batch_size=4)
