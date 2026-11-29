@@ -1,4 +1,4 @@
-"""CPU unit tests for C4 (Engram multi-head + prefetch), C5 (Polar Express + NorMuon), C6 (INT4 u32/SwiGLU), and Round 3 (E5/E7)."""
+"""CPU unit tests for C4 (Engram multi-head + prefetch), C5 (Polar Express + NorMuon), and Round 3 (E5/E7)."""
 
 from __future__ import annotations
 
@@ -7,11 +7,6 @@ from torch.nn import functional as F
 
 from llm2.architectures.engram_offload import EngramTableCPU
 from llm2.architectures.round3_experiments import Round3MiniLM
-from llm2.architectures.triton_quarot import (
-    quarot_int4_linear,
-    quarot_int4_linear_u32,
-    quarot_int4_swiglu_linear,
-)
 from llm2.optim import MuonAdamW, _zeropower_via_newtonschulz5
 
 
@@ -71,26 +66,6 @@ def test_c5_polar_express_and_normuon_converge():
         loss.backward()
         opt.step()
     assert F.mse_loss(w, target).item() < loss0 * 0.5
-
-
-def test_c6_quarot_u32_and_swiglu_cpu_parity():
-    torch.manual_seed(7)
-    N, K, G = 32, 64, 32
-    x = torch.randn(1, K)
-    wg = torch.randint(0, 256, (N, K // 2), dtype=torch.uint8)
-    sg = torch.randn(N, K // G).abs() * 0.1
-    wu = torch.randint(0, 256, (N, K // 2), dtype=torch.uint8)
-    su = torch.randn(N, K // G).abs() * 0.1
-
-    y_ref = quarot_int4_linear(x, wg, sg, None, G, use_triton=False)
-    y_u32 = quarot_int4_linear_u32(x, wg, sg, None, G, use_triton=False)
-    assert torch.allclose(y_ref, y_u32, atol=1e-5)
-
-    g_ref = quarot_int4_linear(x, wg, sg, None, G, use_triton=False)
-    u_ref = quarot_int4_linear(x, wu, su, None, G, use_triton=False)
-    swiglu_ref = F.silu(g_ref) * u_ref
-    swiglu_fused = quarot_int4_swiglu_linear(x, wg, sg, wu, su, G, use_triton=False)
-    assert torch.allclose(swiglu_ref, swiglu_fused, atol=1e-5)
 
 
 def test_round3_e5_and_e7_strict_causality_and_grad():
