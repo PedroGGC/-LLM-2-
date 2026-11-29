@@ -6,22 +6,20 @@ Laboratório Python/PyTorch de pesquisa e engenharia em modelos de linguagem hí
 
 ---
 
-## 🏆 Estado Atual — `Lumina-1-4B v2` (28/11/2026)
+## 🏆 Estado Atual — `Lumina-1-4B v2` Finalizado (29/11/2026)
 
-O **`Lumina-1-4B v2`** (`4,071B` parâmetros) converte 75% das camadas de atenção em recorrência linear **`GQA-DeltaNet`** de estado $O(1)$ (`27L`), preserva `9L` de atenção global posicionadas por **`HALO`** com **`KV-INT8` + `QSA` (`r=4, top=256`)**, e empacota pesos com kernels **Triton agrupados** (`Lumina-Q8 / Q6 / Q5 / Q4`) selecionados pelo espectro de **Marchenko–Pastur**.
+O **`Lumina-1-4B v2`** (`4,071B` parâmetros, **Stages 1–3 concluídos e congelados**) converte 75% das camadas de atenção em recorrência linear **`GQA-DeltaNet`** de estado $O(1)$ (`27L`), preserva `9L` de atenção global posicionadas por **`HALO`** com **`KV-INT8` + `QSA` (`r=4, top=256`)**, e empacota pesos com kernels **Triton agrupados** (`Lumina-Q8 / Q6 / Q5 / Q4`) selecionados pelo espectro de **Marchenko–Pastur**.
 
-### Placar Real do Ringue 4B (`1× NVIDIA Tesla T4 — 14,56 GiB VRAM`)
+### Placar Real do Ringue 4B (`Tesla T4` + `Stage 3 Final` na `A100-80GB`)
 
-*(Lumina-1-4B em `Stage 2b`, **antes** do `Stage 3 OPD` com `Qwen3-14B` na Colab A100)*
-
-| Modelo | VRAM (`2K`) | Decode `2K` (`tok/s`) | Energia `2K` (`mJ/tok`) | **`64K` na T4** | `HellaSwag` | `ARC-E` | `ARC-C` | `PIQA` | `WinoGrande` | `GSM8K` *(0-shot)* |
-|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
-| **`Lumina-1-4B Q8 + QSA`** *(lossless)* | **4,26 GiB** | **28,02** | **2.330** | **✅ `12,41 tok/s` (`4,15 GiB`)** | **46,25%** | **73,75%** | **46,25%** | **77,50%** | **67,50%** | **10,0%** |
-| **`Lumina-1-4B Q4 + QSA`** *(Fast)* | **2,73 GiB** | **34,13** | **1.918** | **✅ `12,41 tok/s` (`4,15 GiB`)** | **47,50%** | 72,50% | 43,75% | 76,25% | 55,00% | **10,0%** |
-| `Qwen/Qwen3-4B-Instruct-2507` *(doador FP16)* | 7,91 GiB | 12,16 | 5.608 | ❌ OOM (`≥8K`) | 45,00% | 83,75% | 53,75% | 77,50% | 78,75% | 20,0% |
-| `Qwen/Qwen3.5-4B` (FP16) | 8,07 GiB | 17,54 | 3.841 | ❌ OOM (`≥8K`) | 53,75% | 76,25% | 48,75% | 83,75% | 71,25% | 10,0% |
-| `occ-ai/OCC-4B` (FP16) | 8,07 GiB | 17,37 | 3.903 | ❌ OOM (`≥8K`) | 53,75% | 76,25% | 50,00% | 83,75% | 70,00% | 5,0% |
-| `google/gemma-4-E2B-it` (FP16\*) | 9,54 GiB | 16,42 | 3.789 | ❌ OOM (`≥32K`) | 30,00%\* | 32,50%\* | 21,25%\* | 57,50%\* | 46,25%\* | 5,0%\* |
+| Modelo | VRAM (`2K`) | Decode `2K` (`tok/s`) | Energia `2K` (`mJ/tok`) | **`64K` na T4** | `RULER 4K/8K/16K` | `HellaSwag` | `ARC-E` | `ARC-C` | `PIQA` | `WinoGrande` | `GSM8K` |
+|---|---:|---:|---:|---|---|---:|---:|---:|---:|---:|---:|
+| **`Lumina-1-4B` (Stage 3 Final)** | **4,26 GiB** *(Q8)* | **28,02** *(Q8)* | **2.330** *(Q8)* | **✅ `12,41 tok/s`** | **100 / 100 / 100%** 🏆 | **46,25%** | **73,75%** | **47,50%** | **78,75%** | 62,50% | **10,0%** |
+| **`Lumina-1-4B Q4 + QSA`** *(Stage 2b)* | **2,73 GiB** 🏆 | **34,13** 🏆 | **1.918** 🏆 | **✅ `12,41 tok/s`** | 100 / 83 / 83% | **47,50%** | 72,50% | 43,75% | 76,25% | 55,00% | **10,0%** |
+| `Qwen/Qwen3-4B-Instruct-2507` *(doador)* | 7,91 GiB | 12,16 | 5.608 | ❌ OOM (`≥8K`) | 100 / OOM / OOM | 45,00% | 83,75% | 53,75% | 77,50% | 78,75% | 20,0% |
+| `Qwen/Qwen3.5-4B` (FP16) | 8,07 GiB | 17,54 | 3.841 | ❌ OOM (`≥8K`) | 100 / OOM / OOM | 53,75% | 76,25% | 48,75% | 83,75% | 71,25% | 10,0% |
+| `occ-ai/OCC-4B` (FP16) | 8,07 GiB | 17,37 | 3.903 | ❌ OOM (`≥8K`) | 100 / OOM / OOM | 53,75% | 76,25% | 50,00% | 83,75% | 70,00% | 5,0% |
+| `google/gemma-4-E2B-it` (FP16\*) | 9,54 GiB | 16,42 | 3.789 | ❌ OOM (`≥32K`) | 100 / 100 / 100% | 30,00%\* | 32,50%\* | 21,25%\* | 57,50%\* | 46,25%\* | 5,0%\* |
 
 *\*`gemma-4-E2B-it` sofre overflow numérico conhecido em FP16 puro sem BF16 na T4 (no `RULER` de geração fez `100%` até `16K` e deu OOM em `32K/64K`).*
 

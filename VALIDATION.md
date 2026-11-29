@@ -58,6 +58,18 @@
   - **VRAM & velocidade (`cap=64K`):** `fp8` (`7.646 GiB`, `2.30 tok/s`) vs `turbo4` (**`7.084 GiB` [`−562 MiB`]**, `1.98 tok/s`) vs `turbo4_qjl` (`7.242 GiB` [`−404 MiB`], `1.23 tok/s` por overhead de desempacotamento de bits em PyTorch).
   - **Decisão:** manter **`KV-INT8 (fp8)` + `QSA`** como padrão em `64K–128K` e usar **`turbo4`** puro em contextos extremos (`256K–512K`); reservar `turbo4_qjl` apenas para kernel fundido em Triton/Rust (`lumina-rs`).
 
+### 8. `Lumina-1-4B v2` Stage 3 Final (`OPD` com `Qwen/Qwen3-14B` `BF16` + `TiedMTPHead`, Modal `NVIDIA A100-SXM4-80GB`, `COMPLETE`, 29/11/2026)
+- Relatório: [stage3_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/stage3_report.json) (checkpoint final salvo no volume privado Modal `/vol/lumina_1_4b_v2_stage3_final_ckpt/` com `model.safetensors` + `mtp_head.safetensors`).
+- **Fase A (`OPD` `600` passos, `76.800` rollout tok, `LoRA r=32` `48,37M` params em `144` camadas, `Qwen/Qwen3-14B` `BF16`):** `opd_kl 0.4655 → 0.5200` (variância de rollout); LoRA mesclado integralmente.
+- **Fase B (`TiedMTPHead` `13,11M` params, `500` passos, aluno congelado):** `ce_t2 10.5062 → 5.2681` (`6.62 step/s`); verificação greedy (`64` tok): `56` ciclos (`~14.3%` aceitação em 500 passos, `speedup 0.954×` em eager — requer mais passos de MTP para ultrapassar `1.0×`; `exact_greedy_parity=False` sob `BF16` por arredondamento de desempate entre `batch=2` e `batch=1`).
+- **Avaliação Ringue Idêntica (Antes `Stage 2b FP16` → Depois `Stage 3 Final`):**
+  - **`RULER NIAH 4K / 8K / 16K`:** **`100.0% / 100.0% / 100.0%`** (`18/18` perfeito! Antes: `100% / 90% / 50%` no Stage 2b FP16 → **`+50 pp` em `16K`**).
+  - **`PIQA`:** `77.50% →` **`78.75%`** *(superou o doador `Qwen3-4B` `77.50%`!)*.
+  - **`ARC-C`:** `46.25% →` **`47.50%`** *(a apenas `1.25 pp` do `Qwen3.5-4B` `48.75%`)*.
+  - **`GSM8K` (0-shot FP16/BF16):** `5.0% →` **`10.0%`** *(dobrou; empatado com `Qwen3.5-4B` `10.0%` e `2×` `OCC-4B` `5.0%`)*.
+  - **`HellaSwag`:** **`46.25%`** *(mantido acima do doador `45.0%`)*; **`ARC-E`:** **`73.75%`** *(mantido)*.
+  - **Limitações honestas:** `LAMBADA PPL` oscilou `13.57 → 15.29` (`40% → 38%`) e `WinoGrande` `66.25% → 62.50%` (leve *distribution shift* de `OPD` puro sem âncora `ce_weight=0.1` em prosa geral). **`Lumina-1-4B v2` encerrado e congelado; foco agora passa ao `Lumina 2`.**
+
 ---
 
 ## Perfis `Lumina-Q8 / Q6 / Q5 / Q4` + `torch.profiler` do Decode (`Kaggle 1× Tesla T4`, `COMPLETE` em `5.536s`)
