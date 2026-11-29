@@ -30,6 +30,26 @@
 - **`E3` (`ChainDoRA tt_rank=4` vs `LoRA r=32` — DESCARTADO):** `7.5×` menos params (`2.23M` vs `16.71M`), mas `loss` pior (`1.650` vs `1.349`), `1.67×` mais lento (`77.9s` vs `46.5s`) e mesma VRAM (`8.79` vs `8.84 GiB`).
 - **`E4` (`LLVQ24` Golay 24D vs `E8-240` PTQ — ENCERRADO):** `LLVQ24` (`val_ppl 18.435`) venceu `E8` (`1.65M`), mas as 4 escalas `fp16` elevaram o tamanho para `2.735 GiB` (`4.68 bpw`) — pior que `Lumina-Q4` (`2.676 GiB`, `PPL 17.65`, `34.13 tok/s`).
 
+### 5. Rodada 3 (`C4 + C5 + C6 + E5/E6/E7`, `Kaggle 1× T4`, `COMPLETE` em `~18 min`, commit `9db842f`)
+- Relatório: [c6_c4_round3_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_c6_c4_round3_v1/c6_c4_round3_report.json) (testes CPU: `11 passed, 0 failed, 1 skipped`).
+- **`E7` (`ReLU²` nativo + `Log-Linear Fenwick 3:1` + `2 KV heads` + `Post-SDPA Gate` — APROVADO):** em `30M FP32` (`300` passos FineWeb-Edu), venceu todos os competidores com **`val_nll = 7.5050`** (vs `7.6914` do baseline `Muon`, `−0.186 nats`), `29.36M` params (`4×` menos KV heads) e **`40.3%` de zeros exatos na FFN** (vs `0.0%` no `SwiGLU`).
+- **`C5` (fix `sm_75` no `MuonAdamW`) + `E6` (`Polar Express + NorMuon`):** `Muon` em FP32 na T4 (`val_nll 7.6914`) superou `AdamW` (`9.3310`, `−1.64 nats`); `Polar Express + NorMuon` empatou em `300` passos (`7.6968`, `82.9s` vs `81.7s`).
+- **`E5` (`mHC-lite 4-stream + CanonConv1D` — DESCARTADO):** `val_nll = 8.1796` (`+0.49` pior) e `1.49×` mais lento (`121.9s` vs `81.7s`).
+- **`C4` (`EngramTableCPU` `2.0 GiB` em RAM *pinned*, 4 cabeças 2/3-gramas — APROVADO):** `2.0 GiB` em RAM consumiram só **`2.505 MiB` de VRAM** na T4 com custo total de **`475 µs/tok`** (`< 1.6%` do decode); o *prefetch* escondeu apenas `2.1%` porque `pin_memory()` alocava por passo (usar buffer *pinned* pré-alocado no `Lumina 2`).
+- **`C6` (Triton INT4 `u32` + `SwiGLU` fundido — DESCARTADO na T4):** kernel `uint8` agrupado atual foi `2×` mais rápido (`135.4 µs` vs `298.1 µs` em `2560×9728`; `swiglu_fused` `254.9 µs` vs `225.5 µs` unfused) por pressão de registradores em `sm_75`.
+
+### 6. Ringue 4B Real na `Tesla T4` (`14.56 GiB`, 7 competidores no mesmo harness QA/GSM8K)
+- Relatórios: [ringue_4b_t4_report.json](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_ringue_v2/ringue_4b_t4_report.json) e [lumina-1-4b-v2-ringue-lumina-t4.log](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_ringue_lumina_v1/lumina-1-4b-v2-ringue-lumina-t4.log) (`Stage 2b`, pré-Stage 3 `OPD`).
+- **QA (`50` LAMBADA, `80` HellaSwag/ARC-E/ARC-C/PIQA/WinoGrande) + `GSM8K` (`20` ex 0-shot):**
+  - **`Lumina-1-4B Q8 + QSA`** (`4.26 GiB`, `28.02 tok/s @2K`, `12.41 tok/s @64K`): `LAMBADA PPL 13.31 (42%)`, `HellaSwag 46.25%` *(bateu o doador `45.0%`)*, `ARC-E 73.75%`, `ARC-C 46.25%`, `PIQA 77.50%`, `WinoGrande 67.50%`, **`GSM8K 10.0%`** *(empatado com `Qwen3.5-4B` e `2×` `OCC-4B`)*.
+  - **`Lumina-1-4B Q4 + QSA`** (`2.73 GiB`, `34.13 tok/s @2K`, `12.41 tok/s @64K`): `HellaSwag 47.50%`, `ARC-E 72.50%`, `ARC-C 43.75%`, `PIQA 76.25%`, `WinoGrande 55.0%`, **`GSM8K 10.0%`**.
+  - **`Lumina-1-4B FP16`**: `LAMBADA PPL 13.57 (40%)`, `HellaSwag 46.25%`, `ARC-E 73.75%`, `ARC-C 46.25%`, `PIQA 77.50%`, `WinoGrande 66.25%`, `GSM8K 5.0%`.
+  - **`Qwen/Qwen3-4B-Instruct-2507`** (`4.02B` FP16): `LAMBADA PPL 3.95`, `HellaSwag 45.0%`, `ARC-E 83.75%`, `ARC-C 53.75%`, `PIQA 77.5%`, `WinoGrande 78.75%`, `GSM8K 20%`; `12.16 tok/s @2K` (`5.608 mJ/tok`, `7.91 GiB`), **OOM em `8K/16K/32K/64K`**.
+  - **`Qwen/Qwen3.5-4B`** (`4.21B` FP16): `LAMBADA PPL 4.15`, `HellaSwag 53.75%`, `ARC-E 76.25%`, `ARC-C 48.75%`, `PIQA 83.75%`, `WinoGrande 71.25%`, `GSM8K 10%`; `17.54 tok/s @2K` (`3.841 mJ/tok`, `8.07 GiB`), **OOM em `8K/16K/32K/64K`**.
+  - **`occ-ai/OCC-4B`** (`4.21B` FP16): `LAMBADA PPL 4.19`, `HellaSwag 53.75%`, `ARC-E 76.25%`, `ARC-C 50.0%`, `PIQA 83.75%`, `WinoGrande 70.0%`, `GSM8K 5%`; `17.37 tok/s @2K` (`3.903 mJ/tok`, `8.07 GiB`), **OOM em `8K/16K/32K/64K`**.
+  - **`google/gemma-4-E2B-it`** (`5.10B` FP16): `16.42 tok/s @2K` (`3.789 mJ/tok`, `9.54 GiB`), `RULER 4K/8K/16K = 100%`, **OOM em `32K/64K`** *(QA/PPL degradados por overflow conhecido do Gemma em FP16 puro sem BF16 na T4)*.
+- **Limitação declarada:** no script `ringue_lumina_t4.py`, `dec.prefill(x)` foi chamado sem fatiamento (`chunk_size`), causando OOM de `7.97 GiB` na atenção densa em `RULER 16K`; com prefill em blocos (Rodada 1), `Lumina-1-4B` completa `RULER 16K` com `100%` e `64K` em `4.15 GiB` (`12.41 tok/s`).
+
 ---
 
 ## Perfis `Lumina-Q8 / Q6 / Q5 / Q4` + `torch.profiler` do Decode (`Kaggle 1× Tesla T4`, `COMPLETE` em `5.536s`)
