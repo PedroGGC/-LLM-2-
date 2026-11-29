@@ -1,50 +1,50 @@
 # Roteiro Mestre — Família Lumina (`Lumina 1` → `Lumina 2`)
 
-**Objetivo científico central ("LLM 2"):** construir modelos substancialmente mais econômicos em VRAM, RAM, contexto longo e energia que Transformers densos equivalentes, mantendo ou superando a precisão de modelos parelhos/maiores (`Qwen3-VL-4B-Instruct`, `Qwen3-4B-Instruct-2507`, `Qwen3.5-4B` e acima).
+> **Atualizado em 28/11/2026** após conclusão do `Stage 2b`, otimização Triton INT4/INT8, Rodadas 1–3 (`C1–C6`, `E1–E7`) e **Ringue 4B real na Tesla T4**.
+
+**Objetivo científico central ("LLM 2"):** construir modelos substancialmente mais econômicos em VRAM, RAM, contexto longo e energia que Transformers densos equivalentes, mantendo ou superando a precisão de modelos parelhos/maiores (`Qwen3-4B`, `Qwen3.5-4B`, `OCC-4B`, `Gemma 4`).
 
 ---
 
-## 1. Arquitetura Aprovada Empiricamente (`Kaggle 2× T4`, 24/11/2026)
+## 1. Arquitetura Validada Empiricamente (`Lumina-1-4B v2` na Tesla T4)
 
-Comprovada em A/B controlado em escala real `4B` (`Qwen/Qwen3-4B-Instruct-2507`, ver `VALIDATION.md`):
-- **Backbone híbrido:** `27` camadas `Gated DeltaNet-2` (`QK-Norm`, `out_gate_rank=256`, `assoc_channel=False`) + `9` camadas Globais escolhidas por **`HALO`** (`[0, 1, 6, 7, 12, 23, 24, 34, 35]`).
-- **Contexto longo:** Atenção Global sem evicção com **`KV-FP8` + `RoPE/HyPE`** (empatou `100%` com `KV-FP16` no `RULER` com metade da VRAM; `HALO + Global` bateu `3:1 + SWA` por **`+28` a `+40 pp`**).
-- **Empacotamento:** **`QuaRot W4A16`** (`act_bits=16`, Triton `block_n=32`) → `~2.5–2.6 GiB` em `4B`.
-- **Fora do `Lumina 1` por ora:** `Titans / TTT` (8× mais estado $O(1)$ e instável em `FP16` na T4; reservado para re-teste em `BF16` na Colab `L4 / A100`).
+- **Backbone híbrido (`4,071B` params):** `27` camadas `GQA-DeltaNet` (`32 Q / 8 KV`, `QK-Norm`, `out_gate_rank=256`, estado $O(1)$) + `9` camadas Globais escolhidas por **`HALO`** (`[0, 1, 6, 7, 12, 23, 24, 34, 35]`).
+- **Contexto longo (`64K` em `4,15 GiB` na T4):** Atenção Global com **`KV-INT8` estático** + **`QSA` (`block_size=4, top_blocks=256`)** → **`12,41 tok/s` em `64K`** (`5,47×` mais rápido que denso, `−81,5%` energia, **0 perda no RULER 4K–16K**; todos os rivais 4B deram OOM em `8K–32K`).
+- **Perfis de Empacotamento (com seletor espectral Marchenko–Pastur `mp`):**
+  - **`Lumina-Q8` (lossless):** `4,26 GiB`, **`28,02 tok/s`** (`2.330 mJ/tok`), qualidade idêntica/superior ao FP16.
+  - **`Lumina-Q6 / Q5`:** `3,50 / 3,11 GiB`, **`29,95–30,25 tok/s`** (melhorado por `C1` Marchenko–Pastur).
+  - **`Lumina-Q4 Fast`:** `2,73 GiB`, **`34,13 tok/s`** (`1.918 mJ/tok` — abaixo de `2 J/tok` na T4!).
 
 ---
 
-## 2. Escada de Tamanhos da Família Lumina (Ajustada ao Hardware Real)
+## 2. Estado das Fases
 
-Com **Kaggle `2× T4` (grátis semanal)** + **Colab `L4` (barato em CUs, `24 GB BF16`)** + **Colab `A100` (CUs limitados, `40–80 GB BF16`)**:
+### ✅ Fase 1 — `Lumina-1-4B v2` Base Textual SFW (`Kaggle 2× T4`) — **CONCLUÍDA**
+- **Stage 1 (`AttnDelta` + `HALO`) + Stage 2a (`3,28M` tok):** concluídos.
+- **Stage 2b (`4,92M` tok SFW, `seq=1024`, `LoRA r=32`, `8h44m`):** concluído (`RULER 8K: 40% → 90%`, recorde `34,13 tok/s` em Q4, checkpoint `lumina_1_4b_v2_stage2b_ckpt/` salvo no Kaggle).
+- **Ringue 4B real na Tesla T4 (`7` competidores):** `Lumina-1-4B Q8+QSA` já bateu o doador em `HellaSwag` (`46,25%` vs `45,0%`), empatou em `PIQA` (`77,5%`) e empatou com `Qwen3.5-4B` no `GSM8K` (`10,0%`), sendo **`1,60×–2,81×` mais rápido** e o **único a rodar `32K/64K` sem OOM**.
 
-| Versão | Escopo | Tamanho(s) | Doador 1:1 / Professor `OPD` | GPU Principal | Viabilidade Real em CUs |
+### 🔜 Fase 2 — Fechamento do `Lumina-1-4B` (`Colab A100 BF16`, 02/12/2026) — **SCRIPT PRONTO**
+- **Script versionado:** [`scripts/lumina_1_4b_v2_stage3_opd_mtp_a100.py`](../scripts/lumina_1_4b_v2_stage3_opd_mtp_a100.py) (smoke-testado em CPU, auto-detecta A100 80GB BF16 vs 40GB 4-bit NF4).
+- **Stage 3 (`OPD` com `Qwen/Qwen3-14B` + 1 camada `TiedMTPHead`):** fecha o gap restante de `LAMBADA` e `GSM8K` e adiciona decodificação auto-especulativa `SelfSpeculativeMTPDecode` exata → **congela `Lumina-1-4B`**.
+
+### 🚀 Fase 3 — `Lumina 2` (`8B–14B` Multimodal, `128K–512K`, `Colab L4 / A100`) — **STACK TRAVADO POR EVIDÊNCIA**
+Todas as tecnologias abaixo foram **aprovadas empiricamente** nas Rodadas 1–3 na T4 e entram no `Lumina 2`:
+1. **`CKDA` (`E2` — $\alpha \in [-1,1], \beta \in [0,2]$):** paridade `len=64` e extrapolação `2×` saltaram de `52,6% → 100,0%` no mesmo estado $O(1)$ e latência zero extra.
+2. **`QSA` (`E1` — micro-blocos `r=4, top=256`) + `KV-INT8`:** `5,47×` speedup em `64K`, zero perda de precisão.
+3. **Seletor `Marchenko–Pastur` (`C1`) + Perfis `Lumina-Q8/Q6/Q4`:** quantização mista espectral ótima.
+4. **Bloco `E7` (`ReLU²` nativo + `Log-Linear Fenwick 3:1` + `2 KV heads` + `Post-SDPA Gate`):** venceu o baseline denso na Rodada 3 (`−0,186 nats`) com `4×` menos KV-cache e `40,3%` de zeros exatos na FFN *(a revalidar na escala `BF16` da A100)*.
+5. **`MuonAdamW` (`C5` fix `sm_75`):** `−1,64 nats` sobre `AdamW` em FP32.
+6. **`EngramTableCPU` (`C4`):** tabela factual de **`2,0 GiB` em RAM *pinned*** consumindo só `2,5 MiB` de VRAM (`0,475 ms/tok`, otimizar com buffer pinned pré-alocado).
+7. **Multimodal (`SigLIP 2` + `MetaQueryBridge`):** já validado com estado $O(1)$ constante (`C015`/`C017`) para `Lumina-2-4B/8B` e depois **`Nano Lumina`** + runtime Rust **`lumina-rs`**.
+
+---
+
+## 3. Escada de Tamanhos (`Colab L4 / A100` + `Kaggle T4`)
+
+| Versão | Escopo | Tamanho | Doador / Professor | GPU Principal | Status |
 |---|---|---|---|---|---|
-| **`Lumina-1-4B`** *(atual)* | **Texto puro SFW** (fundação sólida) | **`4B`** (`~2.5–2.6 GiB` INT4) | Doador: `Qwen3-4B-Instruct-2507`<br>`OPD`: **`Qwen3-14B`** | **Kaggle `2× T4`** *(Stage 1–2)*<br>**Colab `A100`** *(Stage 3 `OPD`)* | **100% no ponto doce** (quase zero CUs) |
-| **`Lumina-2-4B`** | **Multimodal** (Texto + Visão `SigLIP 2`) | **`4B`** | Base: `Lumina-1-4B` final<br>Dados visuais: `Qwen3.8-27B` Q4 | **Colab `L4`** (`BF16`) | **100% no ponto doce** (barato em CUs) |
-| **`Lumina-2-8B`** | **Multimodal Principal** | **`8B`** (`~4.8 GiB` INT4) | Doador: `Qwen3-8B`<br>`OPD`: **`Qwen3-32B`** | **Colab `A100`** (`BF16`, scripts já zerados no `4B`) | **Totalmente viável** |
-| **`Lumina-2-12B / 14B`** *(teto máximo)* | **Multimodal Flagship** *(opcional)* | **`12B` ou `14B`** *(ex.: `Qwen3-14B` ou futuro `12B`)* | Doador: `12B/14B` denso<br>Cirurgia com FFN congelado + LoRA | **Colab `A100 80 GB`** | **Limite máximo** (só executar se houver folga de CUs e após o `8B` validar retorno real) |
-| ~~`16B – 20B+`~~ | *Fora de escopo* | — | — | Exigiria multi-GPU / meses de CUs | **Descartado** para 1× A100 Colab |
-| **`Nano Lumina`** | Gerador Imagem + GIF acoplado ao `Lumina-2-4B` | Ponte `MetaQueryBridge` + LoRA sobre difusão aberta | Cérebro: `Lumina-2-4B` | **Colab `L4 / A100`** | **Viável** (sem treinar difusão do zero) |
-
----
-
-## 3. Execução em 3 Fases (do `Lumina-1-4B` ao `Lumina-2`)
-
-### Fase 1 — `Lumina-1-4B` Base Eficiente (`Kaggle 2× T4`)
-1. **Stage 1 (`AttnDelta` + `HALO`):** `~800` passos (`~3–4M` tok SFW) até `cos > 0.94`.
-2. **Stage 2 (`Off-Policy Top-K KL + CE`):** `~2–3M` tok (`FineWeb-Edu` + `FineMath-4plus` + `Wikipédia PT-BR` + código Python, `seq=1024–1536`) até `rep4 < 0.08` e `RULER 2K–8K` forte.
-3. **Empacotamento `QuaRot W4A16`:** validação de `VRAM`, `tok/s`, `mJ/tok` e retenção QA/RULER.
-
-### Fase 2 — Superando o Próprio Doador (`Kaggle 2× T4` → `Colab A100`)
-1. **Stage 2.5 (SFT Frontier Offline):** trajetórias verificadas de código/matemática/instruções (`OpenThoughts` / `FineMath-4plus` / PT-BR) com LoRA.
-2. **Stage 3 (`OPD` com `Qwen3-14B` na `Colab A100`):** o `Lumina-1-4B` (já fluente) gera seus próprios rollouts e o `Qwen3-14B` (mesmo tokenizador, 3,5× maior) corrige os logits `Top-K`.
-3. *(Opcional)* **RLVR:** auto-treino verificado em Python/matemática (só trajetórias que passam nos testes).
-4. **Gate de aprovação:** só avançamos para a Fase 3 quando o `Lumina-1-4B` empatar/superar `Qwen3-4B-Instruct-2507` e `Qwen3-VL-4B-Instruct` com clara vantagem em VRAM/energia/contexto longo.
-
-### Fase 3 — `Lumina-2` Multimodal (`4B` → `8B` → teto `12B/14B`)
-1. **Dataset Visual (`Colab L4`):** `Qwen3.8-27B-Uncensored` (Q4, `~17 GB`) gerando descrições ricas sobre `VillanovaAI/multi-pixmo-cap` + datasets privados no Drive.
-2. **`Lumina-2-4B` (`Colab L4` `BF16`):**
-   - Alinhamento congelado (`SigLIP 2` + `MetaQueryBridge` — preserva 100% do texto do `Lumina-1-4B`).
-   - SFT Multimodal misto (`70%` visual + `30%` texto puro do `Lumina-1-4B` para evitar esquecimento).
-3. **Escala (`Colab A100`):** repetir pipeline já validado para **`Lumina-2-8B`** (e avaliar custo/benefício de um flagship **`12B/14B`** como teto absoluto), seguido do **`Nano Lumina`**.
+| **`Lumina-1-4B`** | Texto puro SFW (`64K`) | `4,07B` (`2,73 GiB` Q4 / `4,26 GiB` Q8) | `Qwen3-4B-Instruct-2507` / `OPD: Qwen3-14B` | Kaggle T4 (S1–S2b) → Colab A100 (S3) | Stage 2b & Ringue **DONE**; S3 em 02/12 |
+| **`Lumina-2-8B`** | Multimodal (`128K–512K`) | `8B–9B` (`~4,8 GiB` Q4) | Melhor doador aberto 2026 (`Qwen3.8` / `Gemma 4`) | Colab A100 (`BF16`) | Stack **definido** |
+| **`Lumina-2-12B/14B`** *(teto)* | Multimodal Flagship *(opcional)* | `12B–14B` | Doador `12B/14B` com cirurgia + LoRA | Colab A100 80 GB | Opcional após `8B` |
+| **`Nano Lumina` + `lumina-rs`** | Imagem/GIF (`MetaQueryBridge`) + inferência Rust | Compacto / Edge | Cérebro `Lumina 2` | Colab L4 + CPU/GPU local | Pós-`Lumina 2` |
