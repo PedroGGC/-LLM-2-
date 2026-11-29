@@ -50,6 +50,14 @@
   - **`google/gemma-4-E2B-it`** (`5.10B` FP16): `16.42 tok/s @2K` (`3.789 mJ/tok`, `9.54 GiB`), `RULER 4K/8K/16K = 100%`, **OOM em `32K/64K`** *(QA/PPL degradados por overflow conhecido do Gemma em FP16 puro sem BF16 na T4)*.
 - **Limitação declarada:** no script `ringue_lumina_t4.py`, `dec.prefill(x)` foi chamado sem fatiamento (`chunk_size`), causando OOM de `7.97 GiB` na atenção densa em `RULER 16K`; com prefill em blocos (Rodada 1), `Lumina-1-4B` completa `RULER 16K` com `100%` e `64K` em `4.15 GiB` (`12.41 tok/s`).
 
+### 7. Micro-experiências (`C4` buffer *pinned* + `Turbo4 + QJL 1-bit`, `Kaggle 1× T4`, `COMPLETE`, 29/11/2026)
+- Relatórios: [micro_qjl_c4_report.json (v1 C4)](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_micro_qjl_c4_v1/micro_qjl_c4_report.json) e [micro_qjl_c4_report.json (v2 QJL)](file:///C:/Users/Lux/.gemini/antigravity/brain/450c56d4-49e7-45a8-b934-ab43e2e4bf7c/scratch/out_micro_qjl_c4_v2/micro_qjl_c4_report.json) (`commit 20ef2e1`, testes CPU `8 passed, 0 failed, 1 skipped`).
+- **`C4` (`EngramTableCPU` `2.0 GiB` RAM + `_pinned_stage` pré-alocado):** `sync_overhead` caiu `485 → 457.8 µs`, `async_overhead` caiu `475 → 442.6 µs` (`3.3%` escondido); gargalo dominante é o *dispatch* Python do `F.embedding` na CPU (custo já `< 1.5%` do decode e desprezível em Rust/`lumina-rs`).
+- **`Turbo4 + QJL 1-bit` vs `Turbo4` vs `KV-INT8 (fp8)` (`Lumina-1-4B Q4 + QSA r=4, top=256`, prefill `chunk=1024`):**
+  - **`RULER 4K / 8K / 16K` (6 ex/comp.):** empate triplo exato — **`100.0% / 83.3% / 83.3%`** nos 3 modos!
+  - **VRAM & velocidade (`cap=64K`):** `fp8` (`7.646 GiB`, `2.30 tok/s`) vs `turbo4` (**`7.084 GiB` [`−562 MiB`]**, `1.98 tok/s`) vs `turbo4_qjl` (`7.242 GiB` [`−404 MiB`], `1.23 tok/s` por overhead de desempacotamento de bits em PyTorch).
+  - **Decisão:** manter **`KV-INT8 (fp8)` + `QSA`** como padrão em `64K–128K` e usar **`turbo4`** puro em contextos extremos (`256K–512K`); reservar `turbo4_qjl` apenas para kernel fundido em Triton/Rust (`lumina-rs`).
+
 ---
 
 ## Perfis `Lumina-Q8 / Q6 / Q5 / Q4` + `torch.profiler` do Decode (`Kaggle 1× Tesla T4`, `COMPLETE` em `5.536s`)
