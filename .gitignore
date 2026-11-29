@@ -20,6 +20,8 @@ venv/
 /runs/
 /artifacts/
 /logs/
+/tmp/
+.agents/
 events.out.tfevents.*
 *.safetensors
 *.pt
@@ -28,6 +30,7 @@ events.out.tfevents.*
 /source.zip
 /llm2-campaign-*-results.zip
 /llm2-campaign-*-checkpoints.zip
+/llm2-ia2-campaign-*-results.zip
 /llm2-review-*-results.zip
 /llm2-working-backup-*.zip
 /auditoria-*/
