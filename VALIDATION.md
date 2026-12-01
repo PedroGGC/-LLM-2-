@@ -1,4 +1,20 @@
-# Validação vigente — 28/11/2026
+# Validação vigente — 01/12/2026
+
+## `Lumina 2` — Onda 0: Duelo de Doadores (`Ringue v2`, `Modal A100-40GB`, `COMPLETE`, commit `6138a92`)
+
+- **App / Relatório:** Modal `ap-6SqsJRwfXWwKUFn9oJv4Ic` (`A100-40GB`, `BF16`, `flash-linear-attention 0.6.0` Triton ativo; [ringue_v2_donor_faceoff.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/ringue_v2_donor_faceoff.json)); testes CPU Onda 0: `16 passed, 0 failed, 2 skipped` (`test_qwen35_adapter.py`, `test_c4_c5_c6_round3.py`, `test_profiles_q8_q4.py`, `test_metaquery_bridge.py`).
+- **Duelo Simétrico (`Qwen/Qwen3.5-9B` vs `ornith-ai/Ornith-1.5-9B`, ambos `9.653B` `Qwen3_5ForConditionalGeneration`, `16.739 GiB` VRAM pico após `offload_vision_tower` de `-869.77 MiB`):**
+  - **Visão `DocVQA` (`N=40`, max 64 tok):** `Ornith-1.5-9B` **`85.0%`** vs `Qwen3.5-9B` `27.5%` (**`+57.5 pp`**, McNemar **`p = 2e-6`**).
+  - **Visão `ChartQA` (`N=40`, max 64 tok):** `Ornith-1.5-9B` **`62.5%`** vs `Qwen3.5-9B` `12.5%` (**`+50.0 pp`**, McNemar **`p = 3.6e-5`**).
+  - **Matemática `GSM8K` (`N=50`, max 512 tok):** `Ornith-1.5-9B` **`78.0%`** vs `Qwen3.5-9B` `20.0%` (**`+58.0 pp`**, McNemar **`p < 1e-7`**).
+  - **Empates estatísticos ($p \ge 0.5$):** `PIQA (N=200)` `82.0%` vs `81.0%`, `ARC-C (N=200)` `44.5%` vs `45.0%`, `PT-BR QA (N=16)` `68.75%` vs `81.25%` (2 itens, $p = 0.50$).
+  - **Eficiência & Diagnósticos:** `Ornith-1.5-9B` terminou todo o benchmark **28% mais rápido** (`1318s` vs `1828s`, menos *overthinking*), com `IPW = 0.00451` vs `0.00241` (**`1.87×`**) e Expoente de Hurst $H = 0.7489$ (vs `0.7376`).
+  - **Veredito Onda 0:** **`ornith-ai/Ornith-1.5-9B` (MIT)** vence **`3 × 0`** em diferenças estatisticamente significativas ($p < 0.05$) e é coroado doador oficial do **`Lumina 2`**.
+- **Limitações registradas da rodada (a corrigir no `Ringue v2` antes da Onda 1):**
+  1. `RULER 4K–64K` marcou `0%` (`Ornith 16K = 25%`) porque o prompt raw sem `apply_chat_template(..., enable_thinking=False)` induziu continuação do texto de fundo em vez de emitir os 6 dígitos nos 12 tokens de saída (sem OOM até `64K` em `1m51s`).
+  2. `AutoModelForImageTextToText` descarta os `15` tensores `mtp.*` ao carregar em memória (`760/760` de `775` chaves); na Onda 3 usar `extract_mtp_state_dict(raw_checkpoint_dir=...)` diretamente dos shards `safetensors`.
+
+---
 
 ## `Lumina-1-4B v2` Stage 2b + Kernels Triton Agrupados + Rodadas 1 & 2 (`Kaggle Tesla T4`, `COMPLETE`)
 
