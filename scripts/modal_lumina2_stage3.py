@@ -36,6 +36,7 @@ image = (
     )
     .pip_install("torchvision", "flash-linear-attention")
     .pip_install("peft", "pillow-avif-plugin")
+    .pip_install("kernels==0.18.2")
     .add_local_dir("src", remote_path="/workspace/src")
     .add_local_dir("scripts", remote_path="/workspace/scripts")
 )
@@ -66,7 +67,7 @@ def run_stage3_opd(
         "--student-dir",
         "/vol/lumina_2_9b_stage2_ckpt",
         "--teacher-primary",
-        "StillDeadcode/swift1.5-qwen3.8-27b-fp8",
+        "Qwen/Qwen3.8-27B-FP8",
         "--teacher-fallback",
         "Qwen/Qwen3.8-27B-FP8",
         "--opd-steps",
