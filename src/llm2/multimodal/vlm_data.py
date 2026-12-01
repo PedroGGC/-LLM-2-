@@ -456,8 +456,14 @@ def iter_hf_multimodal(
 ) -> Iterator[MultimodalSample]:
     """Stream MultimodalSample rows from any HuggingFace multimodal dataset."""
     from datasets import load_dataset
+    import os
 
-    ds = load_dataset(repo_id, config_name, split=split, streaming=streaming) if config_name else load_dataset(repo_id, split=split, streaming=streaming)
+    hf_tok = os.environ.get("HF_TOKEN") or None
+    ds = (
+        load_dataset(repo_id, config_name, split=split, streaming=streaming, token=hf_tok)
+        if config_name
+        else load_dataset(repo_id, split=split, streaming=streaming, token=hf_tok)
+    )
     allowed = None if allowed_ratings is None else {r.lower() for r in allowed_ratings}
     scan_limit = max(max_samples * 10, 500) if max_rows_scanned is None else int(max_rows_scanned)
     yielded = 0
@@ -511,8 +517,14 @@ def iter_hf_text_sft(
 ) -> Iterator[MultimodalSample]:
     """Stream text-only uncensored SFT / tag-to-NL rows as MultimodalSample(images=[]) for Stage 2/3 mixing."""
     from datasets import load_dataset
+    import os
 
-    ds = load_dataset(repo_id, config_name, split=split, streaming=streaming) if config_name else load_dataset(repo_id, split=split, streaming=streaming)
+    hf_tok = os.environ.get("HF_TOKEN") or None
+    ds = (
+        load_dataset(repo_id, config_name, split=split, streaming=streaming, token=hf_tok)
+        if config_name
+        else load_dataset(repo_id, split=split, streaming=streaming, token=hf_tok)
+    )
     scan_limit = max(max_samples * 10, 500) if max_rows_scanned is None else int(max_rows_scanned)
     yielded = 0
     scanned = 0

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Sequence
 
 import torch
@@ -216,12 +217,42 @@ class MetaQueryBridge(nn.Module):
         )
 
 
+def lejepa_sigreg_loss(
+    embeddings: torch.Tensor,
+    *,
+    num_slices: int = 32,
+    t_grid: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0),
+) -> torch.Tensor:
+    """Isotropic Gaussian regularizer (LeJEPA / SIGReg Epps-Pulley sliced test, arXiv:2511.08544).
+
+    Prevents representation collapse in MetaQueryBridge without needing EMA teachers or stop-grad tricks.
+    """
+    z = embeddings.float().reshape(-1, embeddings.shape[-1])
+    if z.shape[0] < 4:
+        return z.new_zeros(())
+    # Normalize per-feature mean/std softly before random 1D projections
+    z = (z - z.mean(dim=0, keepdim=True)) / z.std(dim=0, keepdim=True).clamp_min(1e-4)
+    d = z.shape[-1]
+    proj = torch.randn(d, int(num_slices), device=z.device, dtype=torch.float32)
+    proj = F.normalize(proj, dim=0)
+    u = z @ proj  # (N, S)
+    loss = z.new_zeros(())
+    for t in t_grid:
+        tf = float(t)
+        emp_cos = torch.cos(tf * u).mean(dim=0)
+        emp_sin = torch.sin(tf * u).mean(dim=0)
+        target_cos = math.exp(-0.5 * tf * tf)
+        loss = loss + ((emp_cos - target_cos).pow(2) + emp_sin.pow(2)).mean()
+    return loss / max(len(t_grid), 1)
+
+
 def compute_metaquery_alignment_loss(
     output: MetaQueryOutput,
     target_seq_cond: torch.Tensor,
     target_pooled_cond: torch.Tensor | None = None,
     *,
     cosine_weight: float = 0.5,
+    sigreg_weight: float = 0.05,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """FP32 alignment loss matching MetaQuery outputs to target DiT / Anima 2B conditioning latents."""
     pred_s = output.seq_cond.float()
@@ -232,6 +263,11 @@ def compute_metaquery_alignment_loss(
     cos_s = 1.0 - F.cosine_similarity(pred_s, targ_s, dim=-1, eps=1e-6).mean()
     total = mse_s + float(cosine_weight) * cos_s
     metrics = {"seq_mse": float(mse_s.detach().item()), "seq_cos_dist": float(cos_s.detach().item())}
+
+    if sigreg_weight > 0.0:
+        sr = lejepa_sigreg_loss(pred_s)
+        total = total + float(sigreg_weight) * sr
+        metrics["sigreg"] = float(sr.detach().item())
 
     if target_pooled_cond is not None:
         pred_p = output.pooled_cond.float()
