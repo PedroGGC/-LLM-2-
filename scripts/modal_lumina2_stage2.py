@@ -47,7 +47,7 @@ image = (
 
 @app.function(
     image=image,
-    gpu="A100-80GB",
+    gpu=["A100-40GB", "L40S", "A100-80GB"],
     cpu=8,
     memory=32768,
     timeout=14400,  # 4h hard cap
