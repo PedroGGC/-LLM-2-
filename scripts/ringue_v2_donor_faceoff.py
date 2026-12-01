@@ -159,16 +159,28 @@ def _eval_ruler_niah(model, tokenizer, *, lengths: list[int], n_per_len: int, de
         for trial in range(n_per_len):
             secret = str(rng.randint(100000, 999999))
             needle = tokenizer.encode(f"\nThe secret passkey for vault alpha is {secret}.\n", add_special_tokens=False)
-            query = tokenizer.encode(
-                "\nQuestion: What is the exact 6-digit secret passkey for vault alpha? Answer with digits only: ",
-                add_special_tokens=False,
-            )
-            budget = max(target_len - len(needle) - len(query) - 8, 64)
+            budget = max(target_len - len(needle) - 96, 64)
             pos = int(budget * (0.2 + 0.6 * (trial / max(n_per_len - 1, 1))))
             reps = (budget // max(len(filler_ids), 1)) + 2
             hay = (filler_ids * reps)[:budget]
-            seq = hay[:pos] + needle + hay[pos:] + query
-            inp = torch.tensor([seq], dtype=torch.long, device=device)
+            doc_text = tokenizer.decode(hay[:pos] + needle + hay[pos:], skip_special_tokens=True)
+            msgs = [
+                {
+                    "role": "user",
+                    "content": (
+                        f"{doc_text}\n\n"
+                        "What is the exact 6-digit secret passkey for vault alpha mentioned above? "
+                        "Reply with ONLY the 6 digits and nothing else."
+                    ),
+                }
+            ]
+            try:
+                prompt = tokenizer.apply_chat_template(
+                    msgs, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                prompt = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+            inp = tokenizer(prompt, return_tensors="pt")["input_ids"].to(device)
             try:
                 # Chunked prefill to avoid peak activation OOM at 32K-64K
                 past = None
@@ -179,12 +191,14 @@ def _eval_ruler_niah(model, tokenizer, *, lengths: list[int], n_per_len: int, de
                     past = out_p.past_key_values
                 last_tok = inp[:, -1:]
                 gen_ids = []
-                for _ in range(12):
+                for _ in range(24):
                     out_d = model(input_ids=last_tok, past_key_values=past, use_cache=True)
                     past = out_d.past_key_values
                     nxt = out_d.logits[:, -1, :].float().argmax(dim=-1, keepdim=True)
                     gen_ids.append(int(nxt.item()))
                     last_tok = nxt
+                    if nxt.item() == getattr(tokenizer, "eos_token_id", -1):
+                        break
                 ans = tokenizer.decode(gen_ids, skip_special_tokens=True)
                 outcomes.append(secret in ans)
                 del past, out_p, out_d
