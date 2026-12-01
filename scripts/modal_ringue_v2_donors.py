@@ -46,7 +46,7 @@ image = (
 
 @app.function(
     image=image,
-    gpu="L40S",
+    gpu=["A100-40GB", "L40S", "A100-80GB"],
     cpu=8,
     memory=32768,
     timeout=5400,  # 1.5h hard cap (~$2.90 max safety)
