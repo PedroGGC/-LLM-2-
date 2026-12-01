@@ -37,6 +37,8 @@ class EngramTableCPU(nn.Module):
         num_heads: int = 1,
         use_trigram: bool = False,
         canonical_map: torch.Tensor | None = None,
+        contextual_gate: bool = False,
+        conv_kernel_size: int = 4,
     ):
         super().__init__()
         if num_entries < 16 or engram_dim < 8:
@@ -48,6 +50,8 @@ class EngramTableCPU(nn.Module):
         self.d_model = int(d_model)
         self.num_heads = int(num_heads)
         self.use_trigram = bool(use_trigram)
+        self.contextual_gate = bool(contextual_gate)
+        self.conv_kernel_size = int(conv_kernel_size)
         self.canonical_map = (
             canonical_map.detach().to(device="cpu", dtype=torch.int64) if canonical_map is not None else None
         )
@@ -59,7 +63,18 @@ class EngramTableCPU(nn.Module):
         self.host_table = table
         self.proj = nn.Linear(self.engram_dim, self.d_model, bias=False)
         self.gate = nn.Linear(self.d_model, 1, bias=True)
-        nn.init.normal_(self.proj.weight, std=0.02)
+        if self.contextual_gate:
+            self.key_proj = nn.Linear(self.engram_dim, self.d_model, bias=False)
+            self.causal_conv = nn.Conv1d(
+                self.d_model, self.d_model, kernel_size=self.conv_kernel_size, groups=self.d_model, bias=False
+            )
+            # Zero-init proj for exact Step-0 identity over pretrained backbones
+            nn.init.zeros_(self.proj.weight)
+            nn.init.normal_(self.key_proj.weight, std=0.02)
+        else:
+            self.key_proj = None
+            self.causal_conv = None
+            nn.init.normal_(self.proj.weight, std=0.02)
         nn.init.constant_(self.gate.bias, -2.0)
         self._copy_stream = None
         self._pinned_stage: torch.Tensor | None = None
@@ -127,12 +142,78 @@ class EngramTableCPU(nn.Module):
         if ev is not None and hidden.device.type == "cuda":
             torch.cuda.current_stream(hidden.device).wait_event(ev)
         projected = self.proj(fetched_gpu)
+        if self.contextual_gate and self.key_proj is not None and self.causal_conv is not None:
+            # DeepSeek Engram contextual gate: sigmoid(RMSNorm(h)^T RMSNorm(W_k e) / sqrt(d))
+            h_f = hidden.float()
+            k_f = self.key_proj(fetched_gpu).float()
+            h_n = h_f * h_f.pow(2).mean(dim=-1, keepdim=True).add(1e-6).rsqrt()
+            k_n = k_f * k_f.pow(2).mean(dim=-1, keepdim=True).add(1e-6).rsqrt()
+            alpha = torch.sigmoid((h_n * k_n).sum(dim=-1, keepdim=True) / (self.d_model**0.5))
+            gated = (alpha * projected.float()).to(dtype=self.causal_conv.weight.dtype)
+            # Strictly causal depthwise Conv1D over sequence dimension
+            t_len = gated.shape[1]
+            conv_in = F.pad(gated.transpose(1, 2), (self.conv_kernel_size - 1, 0))
+            conv_out = self.causal_conv(conv_in)[..., :t_len].transpose(1, 2)
+            return hidden + (gated + conv_out).to(hidden.dtype)
         alpha = torch.sigmoid(self.gate(hidden.to(self.gate.weight.dtype)))
         return hidden + (alpha * projected).to(hidden.dtype)
+
+    def save_engram(self, path: str) -> None:
+        """Persist host_table + canonical_map + GPU adapter weights cleanly in safetensors."""
+        from safetensors.torch import save_file
+
+        tensors = {f"adapter.{k}": v.detach().cpu().contiguous() for k, v in self.state_dict().items()}
+        tensors["host_table"] = self.host_table.detach().cpu().contiguous()
+        if self.canonical_map is not None:
+            tensors["canonical_map"] = self.canonical_map.detach().cpu().contiguous()
+        save_file(tensors, str(path))
+
+    def load_engram(self, path: str) -> None:
+        """Restore host_table + canonical_map + GPU adapter weights from safetensors."""
+        from safetensors.torch import load_file
+
+        tensors = load_file(str(path), device="cpu")
+        self.host_table.copy_(tensors["host_table"].to(dtype=self.host_table.dtype))
+        if "canonical_map" in tensors:
+            self.canonical_map = tensors["canonical_map"].to(dtype=torch.int64)
+        adapter_sd = {k[len("adapter.") :]: v for k, v in tensors.items() if k.startswith("adapter.")}
+        self.load_state_dict(adapter_sd, strict=True)
 
     def forward(self, hidden: torch.Tensor, token_ids: torch.Tensor) -> torch.Tensor:
         handle = self.prefetch_async(token_ids, hidden.device)
         return self.consume_prefetch(hidden, handle)
+
+
+def attach_engram_l0_to_l2(
+    layers: nn.ModuleList,
+    engram: EngramTableCPU,
+    token_id_provider,
+    *,
+    prefetch_layer: int = 0,
+    consume_layer: int = 2,
+) -> list:
+    """Overlap PCIe H2D transfer across layers [prefetch_layer .. consume_layer] via forward hooks."""
+    state: dict[str, object] = {"handle": None}
+
+    def _pre_l0(_mod, inputs):
+        ids = token_id_provider()
+        if ids is not None:
+            dev = inputs[0].device if isinstance(inputs, tuple) and len(inputs) > 0 else torch.device("cpu")
+            state["handle"] = engram.prefetch_async(ids, dev)
+
+    def _post_l2(_mod, _inputs, output):
+        h = state["handle"]
+        state["handle"] = None
+        if h is None:
+            return output
+        if isinstance(output, tuple):
+            return (engram.consume_prefetch(output[0], h),) + output[1:]
+        return engram.consume_prefetch(output, h)
+
+    return [
+        layers[prefetch_layer].register_forward_pre_hook(_pre_l0),
+        layers[consume_layer].register_forward_hook(_post_l2),
+    ]
 
 
 def benchmark_semi_structured_24(
