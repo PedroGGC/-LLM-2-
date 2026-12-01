@@ -95,10 +95,39 @@ DEFAULT_VISION_PRESETS: dict[str, dict] = {
     },
     "pixmo_docs": {
         "repo": "allenai/pixmo-docs",
+        "config": "tables",
         "split": "train",
         "role": "doc_ocr",
+        "weight": 0.10,
+        "description": "Embedded-image document tables understanding corpus (Parquet).",
+    },
+    "sensenova_si_800k": {
+        "repo": "sensenova/SenseNova-SI-800K",
+        "split": "train",
+        "role": "spatial_intelligence",
         "weight": 0.15,
-        "description": "Embedded-image document understanding corpus (Parquet).",
+        "description": "800k spatial intelligence / 3D layout / camera perspective VLM corpus.",
+    },
+    "pixparse_docvqa": {
+        "repo": "pixparse/docvqa-single-page-questions",
+        "split": "train",
+        "role": "doc_ocr",
+        "weight": 0.10,
+        "description": "50k clean single-page document VQA in Parquet.",
+    },
+    "vidore_v3_cs": {
+        "repo": "vidore/vidore_v3_computer_science",
+        "split": "train",
+        "role": "visual_doc_retrieval",
+        "weight": 0.05,
+        "description": "Technical computer science visual document retrieval corpus.",
+    },
+    "walton_hard_cosyn": {
+        "repo": "yosubshin/walton-hard-cosyn-traces",
+        "split": "train",
+        "role": "hard_visual_reasoning",
+        "weight": 0.05,
+        "description": "Hard CoSyn visual reasoning traces.",
     },
     "the_cauldron": {
         "repo": "HuggingFaceM4/the_cauldron",
@@ -166,6 +195,24 @@ DEFAULT_TEXT_SFT_PRESETS: dict[str, dict] = {
         "split": "train",
         "role": "reasoning_math",
         "description": "114k verified math reasoning traces (Parquet).",
+    },
+    "mimo_v26_rl": {
+        "repo": "XiaomiMiMo/MiMo-V2.6-RL-oss",
+        "split": "train",
+        "role": "reasoning_rl",
+        "description": "Xiaomi MiMo-V2.6 open RL/reasoning trajectories.",
+    },
+    "agent_alphaxiv": {
+        "repo": "alphaXiv/AgentAlphaXiv",
+        "split": "train",
+        "role": "agentic_science",
+        "description": "97.8k scientific agentic reasoning dataset.",
+    },
+    "swe_chat": {
+        "repo": "SALT-NLP/SWE-chat",
+        "split": "train",
+        "role": "software_engineering",
+        "description": "Real software engineering & code conversations.",
     },
     "booru_to_nl": {
         "repo": "Mexes/booru-tags-to-natural-language",
@@ -262,6 +309,14 @@ def _extract_images(row: dict) -> list:
                 return imgs
         else:
             return [_to_pil_image(val)]
+    # Fallback for URL-backed datasets (e.g. VillanovaAI/multi-pixmo-cap) with short timeout
+    url = row.get("image_url")
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        import urllib.request
+
+        req = urllib.request.Request(url, headers={"User-Agent": "Lumina2DataLoader/1.0"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return [_to_pil_image(resp.read())]
     return []
 
 
