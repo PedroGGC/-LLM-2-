@@ -108,8 +108,10 @@ def test_qwen35_params_layers_mtp_roundtrip_and_vit_offload(tmp_path):
 
     freed = offload_vision_tower(model, device="cpu")
     assert freed == 64 * 64 * 4
+    assert model.visual is None  # detached so HF model.device stays on GPU during .generate()
     reloaded = reload_vision_tower(model, device="cpu")
     assert reloaded == freed
+    assert model.visual is not None
 
 
 def test_qwen35_quantization_protects_gdn_gates_and_quantizes_embed_and_head():

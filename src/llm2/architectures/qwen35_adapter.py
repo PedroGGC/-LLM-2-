@@ -105,22 +105,26 @@ def detect_global_attention_layers(model: nn.Module) -> list[int]:
     return [idx for idx in range(n_layers) if (idx + 1) % interval == 0]
 
 
-def _find_vision_module(model: nn.Module) -> nn.Module | None:
+def _find_vision_holder(model: nn.Module) -> tuple[nn.Module, str, nn.Module] | None:
     if hasattr(model, "visual") and isinstance(model.visual, nn.Module):
-        return model.visual
+        return model, "visual", model.visual
     inner = getattr(model, "model", None)
     if inner is not None and hasattr(inner, "visual") and isinstance(inner.visual, nn.Module):
-        return inner.visual
+        return inner, "visual", inner.visual
     return None
 
 
 def offload_vision_tower(model: nn.Module, *, device: str | torch.device = "cpu") -> int:
-    """Move ViT weights to CPU during text-only inference; returns freed parameter bytes."""
-    vis = _find_vision_module(model)
-    if vis is None:
+    """Move ViT weights to CPU during text-only inference without tricking HF `model.device`."""
+    found = _find_vision_holder(model)
+    if found is None:
         return 0
+    parent, attr, vis = found
     nbytes = sum(p.numel() * p.element_size() for p in vis.parameters())
     vis.to(device=device)
+    # Detach from nn.Module._modules so `next(model.parameters()).device` stays on CUDA for `.generate()`
+    setattr(parent, attr, None)
+    model.__dict__["_lumina_offloaded_visual"] = (parent, attr, vis)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
     return int(nbytes)
@@ -128,9 +132,16 @@ def offload_vision_tower(model: nn.Module, *, device: str | torch.device = "cpu"
 
 def reload_vision_tower(model: nn.Module, *, device: str | torch.device = "cuda") -> int:
     """Restore ViT weights to GPU for multimodal turns; returns loaded parameter bytes."""
-    vis = _find_vision_module(model)
-    if vis is None:
+    stashed = model.__dict__.pop("_lumina_offloaded_visual", None)
+    if stashed is not None:
+        parent, attr, vis = stashed
+        vis.to(device=device)
+        setattr(parent, attr, vis)
+        return int(sum(p.numel() * p.element_size() for p in vis.parameters()))
+    found = _find_vision_holder(model)
+    if found is None:
         return 0
+    _, _, vis = found
     vis.to(device=device)
     return int(sum(p.numel() * p.element_size() for p in vis.parameters()))
 
