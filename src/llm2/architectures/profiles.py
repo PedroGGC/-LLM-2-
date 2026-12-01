@@ -95,6 +95,7 @@ def quantize_model_profile(
     inplace: bool = False,
     use_triton: bool = True,
     sensitivity_mode: str = "kurtosis",
+    protect_linear_attn: bool = False,
 ) -> tuple[nn.Module, dict]:
     """Aplica `q8|q6|q5|q4`. Retorna (modelo, info) com bytes de pesos quantizados por tipo."""
     if profile not in PROFILE_INT8_FRACTION:
@@ -111,7 +112,14 @@ def quantize_model_profile(
 
     int8_names: set[str] = set()
     acc = 0
+    if protect_linear_attn:
+        for name, lin in ranked:
+            if "linear_attn." in name:
+                int8_names.add(name)
+                acc += lin.weight.numel()
     for name, lin in ranked:
+        if name in int8_names:
+            continue
         if acc >= budget:
             break
         int8_names.add(name)

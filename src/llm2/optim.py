@@ -149,22 +149,38 @@ class MuonAdamW(torch.optim.Optimizer):
         return loss
 
 
+_ADAM_ONLY_NAME_TOKENS = ("embed_tokens", "lm_head", "mtp_heads", ".mtp.", "mtp.")
+_NEW_ADAPTER_TOKENS = ("lora", "engram", "meta_queries", "attn_res", "canon")
+
+
 def build_optimizer(model, objective, config):
     seen, muon_params, decay, no_decay = set(), [], [], []
     adam_only = set()
     for owner in (model, objective):
-        for attr in ("embedding", "lm_head", "mtp_heads"):
+        if owner is None:
+            continue
+        for attr in ("embedding", "embed_tokens", "lm_head", "mtp_heads", "mtp"):
             sub = getattr(owner, attr, None)
             if sub is not None:
                 for p in sub.parameters():
                     adam_only.add(id(p))
+        for name, p in owner.named_parameters():
+            if any(tok in name for tok in _ADAM_ONLY_NAME_TOKENS):
+                adam_only.add(id(p))
     use_muon = getattr(config, "kind", "adamw") == "muon"
+    # Optimizer Mismatch guard (arXiv:2605.10468): restrict Muon to new adapters when fine-tuning AdamW donors
+    muon_adapters_only = bool(getattr(config, "muon_adapters_only", False))
     for module in (model, objective):
-        for parameter in module.parameters():
+        if module is None:
+            continue
+        for name, parameter in module.named_parameters():
             if not parameter.requires_grad or id(parameter) in seen:
                 continue
             seen.add(id(parameter))
-            if use_muon and parameter.ndim == 2 and id(parameter) not in adam_only:
+            allow_muon = use_muon and parameter.ndim == 2 and id(parameter) not in adam_only
+            if allow_muon and muon_adapters_only:
+                allow_muon = any(tok in name.lower() for tok in _NEW_ADAPTER_TOKENS)
+            if allow_muon:
                 muon_params.append(parameter)
             elif parameter.ndim >= 2:
                 decay.append(parameter)

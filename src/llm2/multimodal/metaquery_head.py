@@ -50,12 +50,38 @@ class _ConnectorBlock(nn.Module):
         return x
 
 
+def _infer_backbone_dims(backbone: nn.Module) -> tuple[int, int, float]:
+    """Extract (d_model, n_heads, norm_eps) from FractalDeltaMemory or HF/Qwen3.5 models."""
+    cfg = getattr(backbone, "config", None)
+    if cfg is None:
+        raise ValueError("MetaQueryBridge requires a backbone with a `.config` attribute")
+    text_cfg = getattr(cfg, "text_config", cfg)
+    d = getattr(text_cfg, "d_model", None) or getattr(text_cfg, "hidden_size", None)
+    heads = getattr(text_cfg, "n_heads", None) or getattr(text_cfg, "num_attention_heads", None)
+    eps = getattr(text_cfg, "norm_eps", None) or getattr(text_cfg, "rms_norm_eps", 1e-6)
+    if d is None or heads is None:
+        raise ValueError("Backbone config must define d_model/hidden_size and n_heads/num_attention_heads")
+    return int(d), int(heads), float(eps)
+
+
+def _infer_embedding_dtype(backbone: nn.Module, fallback: torch.dtype) -> torch.dtype:
+    emb = getattr(backbone, "embedding", None)
+    if emb is not None and hasattr(emb, "weight"):
+        return emb.weight.dtype
+    get_in = getattr(backbone, "get_input_embeddings", None)
+    if callable(get_in):
+        in_emb = get_in()
+        if in_emb is not None and hasattr(in_emb, "weight"):
+            return in_emb.weight.dtype
+    return fallback
+
+
 class MetaQueryBridge(nn.Module):
-    """Learnable MetaQuery tokens + 2-layer connector bridging Lumina V1 to Nano Lumina DiT (static images & 3D GIFs)."""
+    """Learnable MetaQuery tokens + 2-layer connector bridging Lumina V1/V2 backbones to Nano Lumina DiT."""
 
     def __init__(
         self,
-        backbone: FractalDeltaMemory,
+        backbone: nn.Module,
         *,
         num_queries: int = 64,
         dit_cond_dim: int = 2048,
@@ -65,14 +91,11 @@ class MetaQueryBridge(nn.Module):
         grm_alpha: float = 0.25,
     ):
         super().__init__()
-        if not isinstance(backbone, FractalDeltaMemory):
-            raise ValueError("MetaQueryBridge requires a FractalDeltaMemory backbone")
         if num_queries < 1 or dit_cond_dim < 1 or dit_pooled_dim < 1 or max_frames < 1:
             raise ValueError("num_queries, dit_cond_dim, dit_pooled_dim, and max_frames must be positive")
         self.backbone = backbone
-        d = backbone.config.d_model
-        heads = backbone.config.n_heads
-        eps = backbone.config.norm_eps
+        self._is_fractal = isinstance(backbone, FractalDeltaMemory)
+        d, heads, eps = _infer_backbone_dims(backbone)
 
         self.num_queries = int(num_queries)
         self.dit_cond_dim = int(dit_cond_dim)
@@ -126,29 +149,48 @@ class MetaQueryBridge(nn.Module):
         b = 1
         target_dtype = self.meta_queries.dtype
 
-        if prompt_ids is not None:
-            if prompt_ids.ndim != 2:
-                raise ValueError("prompt_ids must have shape (B, T)")
-            b = prompt_ids.shape[0]
-            if images and wrapper is not None:
-                if b != 1:
-                    raise ValueError("multimodal prefill with images requires batch=1")
-                _, _, cur_state = wrapper.prefill_multimodal(
-                    images=images,
-                    prompt_ids=prompt_ids,
-                    grm_cache=grm_cache,
-                )
-            else:
-                out_p = self.backbone(prompt_ids, state=cur_state, return_logits=False)
-                cur_state = out_p.state
-        elif cur_state is not None:
-            b = cur_state.levels[0].memory.shape[0]
+        if self._is_fractal:
+            if prompt_ids is not None:
+                if prompt_ids.ndim != 2:
+                    raise ValueError("prompt_ids must have shape (B, T)")
+                b = prompt_ids.shape[0]
+                if images and wrapper is not None:
+                    if b != 1:
+                        raise ValueError("multimodal prefill with images requires batch=1")
+                    _, _, cur_state = wrapper.prefill_multimodal(
+                        images=images,
+                        prompt_ids=prompt_ids,
+                        grm_cache=grm_cache,
+                    )
+                else:
+                    out_p = self.backbone(prompt_ids, state=cur_state, return_logits=False)
+                    cur_state = out_p.state
+            elif cur_state is not None:
+                b = cur_state.levels[0].memory.shape[0]
 
-        queries = self.meta_queries.to(dtype=self.backbone.embedding.weight.dtype).expand(b, -1, -1)
-        out_q = self.backbone(inputs_embeds=queries, state=cur_state, return_logits=False)
-        q_hidden = out_q.hidden_states  # (B, Q, d_model)
+            queries = self.meta_queries.to(dtype=_infer_embedding_dtype(self.backbone, target_dtype)).expand(b, -1, -1)
+            out_q = self.backbone(inputs_embeds=queries, state=cur_state, return_logits=False)
+            q_hidden = out_q.hidden_states  # (B, Q, d_model)
+            next_state = out_q.state
+        else:
+            if prompt_ids is not None:
+                if prompt_ids.ndim != 2:
+                    raise ValueError("prompt_ids must have shape (B, T)")
+                b = prompt_ids.shape[0]
+                out_p = self.backbone(input_ids=prompt_ids, past_key_values=cur_state, use_cache=True)
+                cur_state = getattr(out_p, "past_key_values", None)
+            emb_dtype = _infer_embedding_dtype(self.backbone, target_dtype)
+            queries = self.meta_queries.to(dtype=emb_dtype).expand(b, -1, -1)
+            out_q = self.backbone(
+                inputs_embeds=queries,
+                past_key_values=cur_state,
+                use_cache=True,
+                output_hidden_states=True,
+            )
+            q_hidden = out_q.hidden_states[-1]
+            next_state = getattr(out_q, "past_key_values", None)
 
-        if grm_cache is not None and len(grm_cache._grm_segments) > 0 and self.grm_alpha > 0.0:
+        if self._is_fractal and grm_cache is not None and len(grm_cache._grm_segments) > 0 and self.grm_alpha > 0.0:
             grm_delta, _ = grm_cache.query_grm_readout(q_hidden, model=self.backbone, top_k=2, temperature=0.5)
             q_hidden = q_hidden + self.grm_alpha * grm_delta.to(dtype=q_hidden.dtype)
 
@@ -170,7 +212,7 @@ class MetaQueryBridge(nn.Module):
             seq_cond=seq_cond,
             pooled_cond=pooled,
             query_hidden=q_hidden,
-            state=out_q.state,
+            state=next_state,
         )
 
 

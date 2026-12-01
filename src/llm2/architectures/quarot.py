@@ -270,7 +270,21 @@ class HadamardLinearINT4(nn.Module):
         return F.linear(x_rot, w_eff, bias)
 
 
-_SKIP_LINEAR_NAMES = frozenset({"lm_head", "assoc_write_gate", "assoc_address", "assoc_value", "decay", "beta", "beta_write"})
+_SKIP_LINEAR_NAMES = frozenset({
+    "lm_head",
+    "assoc_write_gate",
+    "assoc_address",
+    "assoc_value",
+    "decay",
+    "beta",
+    "beta_write",
+    # Qwen3.5 / Ornith Gated DeltaNet critical scalar gates & conv weights
+    "in_proj_a",
+    "in_proj_b",
+    "conv1d",
+    "A_log",
+    "dt_bias",
+})
 
 
 def quantize_model_quarot_int4(

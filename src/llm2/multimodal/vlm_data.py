@@ -17,7 +17,27 @@ REFUSAL_PATTERNS = (
     "i can't assist with",
     "as an ai language model",
     "as an ai, i cannot",
+    "against my policy",
+    "cannot fulfill this request",
+    # PT-BR refusal & moralizing patterns
+    "desculpe, mas não posso",
+    "desculpe, não posso",
+    "sinto muito, mas não posso",
+    "como uma ia",
+    "como um modelo de linguagem",
+    "não posso ajudar com",
+    "não consigo ajudar com",
+    "contra minhas diretrizes",
 )
+
+# Pre-ingestion hard-safety filter (mandatory for tag-based corpora lacking a rating column)
+_HARD_SAFETY_RE = re.compile(
+    r"\b(loli|shota|lolicon|shotacon|underage|child[_\s-]?porn|csam|toddler|infant[_\s-]?sex|preteen|noncon|rape|bestiality|zoophilia|snuff)\b",
+    re.IGNORECASE,
+)
+
+def is_unsafe_prompt(text: str) -> bool:
+    return bool(_HARD_SAFETY_RE.search(str(text or "")))
 
 _LORA_TAG_RE = re.compile(r"<(?:lora|lyco|hypernet|embedding):[^>]+>", re.IGNORECASE)
 _CLIP_WEIGHT_RE = re.compile(r"\(([^():]+):[0-9.]+\)")
@@ -47,47 +67,117 @@ _CIVITAI_SPAM = {
     "rating_explicit",
 }
 
-# Verified open HF presets for the 4-part Lumina V1 mixture (60% general, 20% art, 10% CivitAI 3D/realism, 10% text SFT).
+# Verified Parquet-streamable HF presets for Lumina 2 multimodal mixture.
 DEFAULT_VISION_PRESETS: dict[str, dict] = {
     "finevision_general": {
         "repo": "HuggingFaceM4/FineVision",
         "config": "allava_laion",
         "split": "train",
         "role": "general_vision",
-        "weight": 0.45,
-        "description": "General multimodal pretraining/VQA/OCR/captioning corpus.",
+        "weight": 0.30,
+        "description": "General multimodal VQA/captioning corpus (Parquet).",
     },
-    "pixmo_cap_en": {
-        "repo": "VillanovaAI/multi-pixmo-cap",
-        "config": "en",
+    "finevision_docvqa": {
+        "repo": "HuggingFaceM4/FineVision",
+        "config": "docvqa",
+        "split": "train",
+        "role": "doc_ocr",
+        "weight": 0.15,
+        "description": "Document OCR and reading comprehension (Parquet).",
+    },
+    "finevision_chartqa": {
+        "repo": "HuggingFaceM4/FineVision",
+        "config": "chartqa",
+        "split": "train",
+        "role": "chart_reasoning",
+        "weight": 0.15,
+        "description": "Chart & infographic visual reasoning (Parquet).",
+    },
+    "pixmo_docs": {
+        "repo": "allenai/pixmo-docs",
+        "split": "train",
+        "role": "doc_ocr",
+        "weight": 0.15,
+        "description": "Embedded-image document understanding corpus (Parquet).",
+    },
+    "the_cauldron": {
+        "repo": "HuggingFaceM4/the_cauldron",
+        "config": "docvqa",
         "split": "train",
         "role": "general_vision",
-        "weight": 0.15,
-        "description": "Dense descriptive natural-language image captions.",
+        "weight": 0.10,
+        "description": "Structured multi-task VQA mixture (Parquet).",
     },
     "curated_danbooru_2026": {
         "repo": "aipracticecafe/curated-danbooru-2026",
         "split": "train",
         "role": "art_specialization",
-        "weight": 0.20,
-        "description": "330k curated anime illustrations (AVIF in Parquet) with natural-language upsampled captions.",
+        "weight": 0.15,
+        "enforce_safety_filter": True,
+        "description": "330k curated anime illustrations (AVIF in Parquet; mandatory pre-ingestion prompt safety filter).",
     },
-    "civitai_nsfw_3d": {
-        "repo": "wallstoneai/civitai-top-nsfw-images-with-metadata",
+    "pixmo_cap_en": {
+        "repo": "VillanovaAI/multi-pixmo-cap",
+        "config": "en",
         "split": "train",
-        "role": "realism_3d_adult",
+        "role": "general_vision_optional",
         "weight": 0.10,
-        "sanitize_civitai": True,
-        "description": "Top-rated CivitAI realism/3D/mixed-style adult images with auto-cleaned prompts.",
+        "requires_hf_token": True,
+        "description": "Optional authenticated dense descriptive captions (requires HF_TOKEN).",
     },
 }
 
 DEFAULT_TEXT_SFT_PRESETS: dict[str, dict] = {
+    "fineweb_edu": {
+        "repo": "HuggingFaceFW/fineweb-edu",
+        "config": "sample-10BT",
+        "split": "train",
+        "role": "general_en",
+        "description": "High-quality educational English prose (Parquet).",
+    },
+    "fineweb2_ptbr": {
+        "repo": "HuggingFaceFW/fineweb-2",
+        "config": "por_Latn",
+        "split": "train",
+        "role": "general_ptbr",
+        "description": "Portuguese web corpus (Parquet).",
+    },
+    "gigaverbo_edu": {
+        "repo": "Polygl0t/gigaverbo-v2",
+        "config": "edu_high",
+        "split": "train",
+        "role": "general_ptbr",
+        "description": "High-quality Brazilian Portuguese educational corpus (Parquet).",
+    },
+    "nemotron_personas_br": {
+        "repo": "nvidia/Nemotron-Personas-Brazil",
+        "split": "train",
+        "role": "ptbr_personas",
+        "description": "Brazilian Portuguese persona & conversational diversity (Parquet).",
+    },
+    "openthoughts3": {
+        "repo": "open-thoughts/OpenThoughts3-1.2M",
+        "split": "train",
+        "role": "reasoning_code",
+        "description": "1.2M verified math, code, and science reasoning traces (Parquet).",
+    },
+    "openthoughts_math": {
+        "repo": "open-r1/OpenThoughts-114k-math",
+        "split": "train",
+        "role": "reasoning_math",
+        "description": "114k verified math reasoning traces (Parquet).",
+    },
     "booru_to_nl": {
         "repo": "Mexes/booru-tags-to-natural-language",
         "split": "train",
         "role": "tag_to_nl_text",
         "description": "Translates raw booru tag lists into natural descriptive prose.",
+    },
+    "warm_roleplay": {
+        "repo": "minas2025/WarmRoleplay",
+        "split": "train",
+        "role": "creative_rp",
+        "description": "Clean conversational roleplay without refusal slop.",
     },
     "uncensor_ptbr": {
         "repo": "Guilherme34/uncensor-ptbr",
@@ -100,12 +190,6 @@ DEFAULT_TEXT_SFT_PRESETS: dict[str, dict] = {
         "split": "train",
         "role": "uncensored_sft_en",
         "description": "General English uncensored instruction-following SFT.",
-    },
-    "mini_orca_code_uncensored": {
-        "repo": "Vezora/Mini_Orca_Code_Uncensored_alpaca_Format",
-        "split": "train",
-        "role": "uncensored_code_sft",
-        "description": "Uncensored code generation instruction-following SFT.",
     },
 }
 
@@ -342,6 +426,8 @@ def iter_hf_multimodal(
         if qa is None:
             continue
         prompt, response = qa
+        if is_unsafe_prompt(prompt) or is_unsafe_prompt(response):
+            continue
         if sanitize_civitai:
             response = clean_civitai_prompt(response)
             if len(response) < 8:
@@ -385,6 +471,8 @@ def iter_hf_text_sft(
         if qa is None:
             continue
         prompt, response = qa
+        if is_unsafe_prompt(prompt) or is_unsafe_prompt(response):
+            continue
         if len(response) < 4:
             continue
         if filter_refusals and is_refusal_text(response):
