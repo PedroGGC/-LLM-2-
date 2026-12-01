@@ -234,31 +234,78 @@ def _apply_orthogonal_abliteration(
     }
 
 
-def _load_opd_prompts(max_per_source: int = 200) -> list[str]:
+def _extract_any_prompt(row: dict) -> str | None:
+    """Extract a user prompt string from RL, chat, or QA rows (including list-of-messages prompts)."""
+    for key in ("prompt", "question", "problem", "instruction", "query", "input", "messages", "conversations", "text"):
+        val = row.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, list) and val:
+            for item in val:
+                if isinstance(item, dict):
+                    role = str(item.get("role") or item.get("from") or "user").lower()
+                    content = item.get("content") if "content" in item else item.get("value", "")
+                    if isinstance(content, list):
+                        content = " ".join(str(p.get("text", "")) for p in content if isinstance(p, dict))
+                    txt = str(content or "").strip()
+                    if txt and role in ("user", "human"):
+                        return txt
+            # Fallback to first non-empty string/content
+            first = val[0]
+            if isinstance(first, str) and first.strip():
+                return first.strip()
+            if isinstance(first, dict):
+                txt = str(first.get("content") or first.get("value") or first.get("text") or "").strip()
+                if txt:
+                    return txt
+    return None
+
+
+def _load_opd_prompts(max_per_source: int = 180) -> list[str]:
     """Collect diverse reasoning, math, code, agentic, and PT-BR prompts for On-Policy Distillation."""
     from datasets import load_dataset
 
     hf_tok = os.environ.get("HF_TOKEN") or None
     prompts: list[str] = []
 
-    def _add_sft_prompts(repo: str, limit: int) -> None:
+    def _add_prompt_stream(repo: str, cfg: str | None, limit: int, split: str = "train") -> None:
         added = 0
+        first_keys = None
         try:
-            for s in iter_hf_text_sft(repo, max_samples=limit):
-                p = s.prompt.strip()
-                if 20 <= len(p) <= 1200 and not is_unsafe_prompt(p):
+            ds = (
+                load_dataset(repo, cfg, split=split, streaming=True, token=hf_tok)
+                if cfg
+                else load_dataset(repo, split=split, streaming=True, token=hf_tok)
+            )
+            scanned = 0
+            for row in ds:
+                if scanned == 0 and isinstance(row, dict):
+                    first_keys = list(row.keys())
+                scanned += 1
+                if scanned > max(limit * 8, 600):
+                    break
+                if not isinstance(row, dict):
+                    continue
+                p = _extract_any_prompt(row)
+                if p and 20 <= len(p) <= 1500 and not is_unsafe_prompt(p):
                     prompts.append(p)
                     added += 1
+                    if added >= limit:
+                        break
         except Exception as exc:
-            print(f"  [OPD Prompt WARN] {repo}: {exc}", flush=True)
-        print(f"  [OPD Prompts] {repo}: +{added}", flush=True)
+            print(f"  [OPD Prompt WARN] {repo} ({cfg}): {exc}", flush=True)
+        extra = f" keys={first_keys}" if added == 0 and first_keys else ""
+        print(f"  [OPD Prompts] {repo} ({cfg}): +{added}{extra}", flush=True)
 
-    # New Onda 3 reasoning/code/agentic repos + GSM8K train + OpenThoughts
-    _add_sft_prompts("XiaomiMiMo/MiMo-V2.6-RL-oss", max_per_source)
-    _add_sft_prompts("alphaXiv/AgentAlphaXiv", max_per_source)
-    _add_sft_prompts("SALT-NLP/SWE-chat", max_per_source)
-    _add_sft_prompts("open-r1/OpenThoughts-114k-math", max_per_source)
-    _add_sft_prompts("open-thoughts/OpenThoughts3-1.2M", max_per_source)
+    # All new Onda 3 reasoning/code/agentic repos + GSM8K train + OpenThoughts
+    _add_prompt_stream("XiaomiMiMo/MiMo-V2.6-RL-oss", "code", max_per_source)
+    _add_prompt_stream("XiaomiMiMo/MiMo-V2.6-RL-oss", "general", max_per_source // 2)
+    _add_prompt_stream("alphaXiv/AgentAlphaXiv", None, max_per_source)
+    _add_prompt_stream("SALT-NLP/SWE-chat", None, max_per_source)
+    _add_prompt_stream("open-r1/OpenThoughts-114k-math", None, max_per_source)
+    _add_prompt_stream("open-thoughts/OpenThoughts3-1.2M", None, max_per_source)
 
     try:
         gsm = load_dataset("openai/gsm8k", "main", split="train", token=hf_tok)
@@ -294,22 +341,22 @@ def _load_uncensored_sft(max_per_source: int = 160) -> list[tuple[str, str]]:
 def _load_onda3_vision_samples(n_each: int = 45) -> list[Any]:
     samples: list[Any] = []
     sources = (
-        ("sensenova/SenseNova-SI-800K", None),
-        ("pixparse/docvqa-single-page-questions", None),
-        ("vidore/vidore_v3_computer_science", None),
-        ("yosubshin/walton-hard-cosyn-traces", None),
-        ("allenai/pixmo-docs", "tables"),
-        ("VillanovaAI/multi-pixmo-cap", "en"),
-        ("aipracticecafe/curated-danbooru-2026", None),
-        ("HuggingFaceM4/FineVision", "chartqa"),
+        ("sensenova/SenseNova-SI-800K", None, "train"),
+        ("pixparse/docvqa-single-page-questions", None, "train"),
+        ("vidore/vidore_v3_computer_science", "corpus", "test"),
+        ("yosubshin/walton-hard-cosyn-traces", None, "train"),
+        ("allenai/pixmo-docs", "tables", "train"),
+        ("VillanovaAI/multi-pixmo-cap", "en", "train"),
+        ("aipracticecafe/curated-danbooru-2026", None, "train"),
+        ("HuggingFaceM4/FineVision", "chartqa", "train"),
     )
-    for repo, cfg in sources:
+    for repo, cfg, spl in sources:
         try:
-            got = list(iter_hf_multimodal(repo, config_name=cfg, max_samples=n_each))
+            got = list(iter_hf_multimodal(repo, config_name=cfg, split=spl, max_samples=n_each))
             samples.extend(got)
-            print(f"  [Onda 3 Vision] {repo} ({cfg}): +{len(got)} samples", flush=True)
+            print(f"  [Onda 3 Vision] {repo} ({cfg}/{spl}): +{len(got)} samples", flush=True)
         except Exception as exc:
-            print(f"  [Onda 3 Vision WARN] {repo} ({cfg}): {exc}", flush=True)
+            print(f"  [Onda 3 Vision WARN] {repo} ({cfg}/{spl}): {exc}", flush=True)
     random.Random(2026).shuffle(samples)
     return samples
 

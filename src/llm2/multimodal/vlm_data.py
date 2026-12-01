@@ -356,9 +356,27 @@ def _extract_qa_pair(row: dict, default_prompt: str = "Describe this image in de
         prompt = f"{sys_txt}\n\n{user_txt}" if sys_txt else user_txt
         return prompt, resp
 
-    if row.get("response") or row.get("answer") or row.get("output"):
-        resp = str(row.get("response") or row.get("answer") or row.get("output")).strip()
-        instr = str(row.get("instruction") or row.get("prompt") or row.get("question") or default_prompt).strip()
+    # 2a. Nested list of QA dicts (e.g. allenai/pixmo-docs: questions=[{"question":..., "answer":...}])
+    q_list = row.get("questions")
+    if isinstance(q_list, list) and q_list:
+        first_q = q_list[0]
+        if isinstance(first_q, dict):
+            qq = str(first_q.get("question") or first_q.get("prompt") or default_prompt).strip()
+            aa = first_q.get("answer") or first_q.get("answers") or first_q.get("response")
+            if isinstance(aa, list) and aa:
+                aa = aa[0]
+            if aa is not None and str(aa).strip():
+                return qq, str(aa).strip()
+
+    # 2b. Plural `answers` list (e.g. pixparse/docvqa-single-page-questions) + problem/solution traces
+    ans_list = row.get("answers")
+    if isinstance(ans_list, list) and ans_list and str(ans_list[0]).strip():
+        qq = str(row.get("question") or row.get("prompt") or row.get("problem") or default_prompt).strip()
+        return qq, str(ans_list[0]).strip()
+
+    if row.get("response") or row.get("answer") or row.get("output") or row.get("solution"):
+        resp = str(row.get("response") or row.get("answer") or row.get("output") or row.get("solution")).strip()
+        instr = str(row.get("instruction") or row.get("prompt") or row.get("question") or row.get("problem") or default_prompt).strip()
         inp = str(row.get("input") or "").strip()
         prompt = f"{instr}\n{inp}" if inp else instr
         if resp:
@@ -382,6 +400,7 @@ def _extract_qa_pair(row: dict, default_prompt: str = "Describe this image in de
         "refined_caption",
         "upsampled_caption",
         "caption",
+        "markdown",
         "text",
         "description",
         "prompt_upsampled",

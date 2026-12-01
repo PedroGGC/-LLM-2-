@@ -52,7 +52,7 @@ image = (
     volumes={"/vol": vol},
 )
 def run_stage3_opd(
-    opd_steps: int = 400,
+    opd_steps: int = 200,
     grad_accum: int = 4,
     lr: float = 6e-5,
 ) -> dict:
