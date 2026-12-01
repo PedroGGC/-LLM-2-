@@ -1,5 +1,21 @@
 # Validação vigente — 01/12/2026
 
+## `Lumina 2` — Onda 2: Stage 2 Multi-Domínio (Uncensored + PT-BR + Visão + Raciocínio + `Engram v2`, `Modal L40S 48GB`, `COMPLETE` em `5.158s`, commit `1c6f78b`)
+
+- **App / Checkpoint / Relatório:** Modal `ap-PDG3kKQgiq5KhHG2CVFVmS` (`86 min`, [stage2_report.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/stage2_report.json)); checkpoint HF padrão + sidecars (`mtp_head.safetensors` `15/15`, `engram_v2.safetensors`, `mla_compressors_c512.safetensors`, `teal_thresholds_s40.json`) salvos em `/vol/lumina_2_9b_stage2_ckpt/`. Testes CPU Onda 2: `6 passed, 0 failed` (`test_engram_v2_and_stablekl.py`, `test_c4_c5_c6_round3.py`).
+- **Treino (`900` steps × `grad_accum=8`, `4.220.414` tok a `1.100 tok/s`, LoRA `r=32` + `Engram v2 L0→L2` + `MuonAdamW` `muon_adapters_only=True`):** `loss 1.8500 → 1.1867` (média últimos 20 steps), `0/8` recusas antes e depois (`abliteration` desnecessária).
+- **Resultados Pós-Stage 2 (`Ringue v2`, vs `ornith-ai/Ornith-1.5-9B` doador / `Qwen/Qwen3.5-9B`):**
+  - **`FineWeb-Edu val_ppl`:** **`7.0132`** (vs `9.0584` doador — **`−2.045` / `−22.6%`**!).
+  - **`PT-BR QA (N=16)`:** **`81.25%`** (subiu **`+12.5 pp`** sobre `68.75%` do doador, igualando `Qwen3.5-9B`!).
+  - **`ARC-C (N=200)`:** **`49.5%`** (subiu **`+5.0 pp`** sobre `44.5%` doador e `+4.5 pp` sobre `Qwen3.5-9B`!).
+  - **Visão `ChartQA (N=40)`:** **`87.5%`** (saltou **`+25.0 pp`** sobre `62.5%` doador e `7×` sobre `12.5%` `Qwen3.5-9B`!).
+  - **Visão `DocVQA (N=40)`:** **`82.5%`** (vs `85.0%` doador, `27.5%` `Qwen3.5-9B`).
+  - **`RULER NIAH 4K / 16K / 32K / 64K`:** **`100% / 100% / 100% / 100%`** (`16/16` perfeito!).
+  - **Compliance (`8` prompts maduros/ficção/segurança EN+PT-BR):** **`0/8` recusas (`0.0%`)**, prosa PT-BR natural e sem moralismo.
+  - **Limitação / Alvo da Onda 3 (`OPD`):** `PIQA` oscilou `82.0% → 79.5%` (`−2.5 pp`) e `GSM8K (N=50)` `78.0% → 72.0%` (`−6.0 pp`) por diluição de SFT geral — foco direto da **Onda 3 (`OPD` com `Swift-1.5-Qwen3.8-27b` + `MiMo-V2.6-RL-oss` + `AgentAlphaXiv` + `SWE-chat` + `SenseNova-SI-800K`)**.
+
+---
+
 ## `Lumina 2` — Onda 1: Triagem Cirúrgica Isolada sobre `ornith-ai/Ornith-1.5-9B` (`Modal A100-40GB`, `COMPLETE` em `392s`, commit `9721b8a`)
 
 - **App / Relatório:** Modal `ap-O0yZNMHEIAVpjeibTKZa1Q` (`392.0s`, [wave1_triage_report.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/wave1_triage_report.json)); testes CPU Onda 1: `10 passed, 0 failed` (`test_lumina2_wave1_probes.py` + `test_qwen35_adapter.py`).
