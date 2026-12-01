@@ -1,5 +1,20 @@
 # Validação vigente — 01/12/2026
 
+## `Lumina 2` — Onda 1: Triagem Cirúrgica Isolada sobre `ornith-ai/Ornith-1.5-9B` (`Modal A100-40GB`, `COMPLETE` em `392s`, commit `9721b8a`)
+
+- **App / Relatório:** Modal `ap-O0yZNMHEIAVpjeibTKZa1Q` (`392.0s`, [wave1_triage_report.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/wave1_triage_report.json)); testes CPU Onda 1: `10 passed, 0 failed` (`test_lumina2_wave1_probes.py` + `test_qwen35_adapter.py`).
+- **Baseline `ornith-ai/Ornith-1.5-9B` (com RULER corrigido + extração MTP):**
+  - **Extração direta de shards:** **`15/15` tensores `mtp.*`** recuperados intactos do cache HF.
+  - **`RULER NIAH 4K / 16K / 32K / 64K`:** **`100% / 100% / 100% / 100%`** (ex.: `64K: gold=700381 pred='700381'`).
+  - `FineWeb-Edu val_ppl = 9.0584`, `DocVQA (N=24) = 75.0%`, `ARC-C (N=100) = 48.0%`, `PT-BR QA (N=16) = 68.75%`.
+- **Vereditos Go / No-Go:**
+  - **✅ GO — `Exp B: MLAfication` Adaptado (`c_KV=512`, `k_R=64` mRoPE 3D intacto, `attn_output_gate` intocado):** **`−62.5%` VRAM no KV** das 8 globais *zero-shot*, **`RULER 4K/16K/64K = 100% / 100% / 100%`**, `DocVQA` **`75.0% → 83.33%` (`+8.33 pp`)**, `ΔPPL = +0.141` (`9.1994`, trivial de curar na Onda 2).
+  - **✅ GO — `Exp C: TEAL 40%` (Training-Free em `mlp.down_proj`):** **`40.66%` de zeros exatos** sem retreinar, **`ΔPPL = +0.0107`** (`9.0691`), **`ARC-C = 48.0%` (`Δ 0.0 pp`)**, **`PT-BR QA = 68.75%` (`Δ 0.0 pp`)**. (`TEAL 30%`: `ΔPPL = -0.0014`, `ARC-C 46.0%`).
+  - **❌ NO-GO (por ora) — `Exp A: Scalar-CKDA` via STE simples:** em 150 passos na Paridade-64 colapsou sinais (`neg_sign_frac=1.0`, `acc=52.25%`); não arriscar os 24 blocos GDN na Onda 2 sem estabilizador contínuo.
+  - **⏸️ Pronto p/ A/B opcional — `Exp D: BlockAttnRes (N=8)` e `CanonConv1D`:** validados em `CUDA BF16` com erro Passo 0 **`0.0`** e gradientes finitos.
+
+---
+
 ## `Lumina 2` — Onda 0: Duelo de Doadores (`Ringue v2`, `Modal A100-40GB`, `COMPLETE`, commit `6138a92`)
 
 - **App / Relatório:** Modal `ap-6SqsJRwfXWwKUFn9oJv4Ic` (`A100-40GB`, `BF16`, `flash-linear-attention 0.6.0` Triton ativo; [ringue_v2_donor_faceoff.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/ringue_v2_donor_faceoff.json)); testes CPU Onda 0: `16 passed, 0 failed, 2 skipped` (`test_qwen35_adapter.py`, `test_c4_c5_c6_round3.py`, `test_profiles_q8_q4.py`, `test_metaquery_bridge.py`).
