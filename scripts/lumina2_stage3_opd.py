@@ -302,8 +302,7 @@ def _load_opd_prompts(max_per_source: int = 180) -> list[str]:
     # All new Onda 3 reasoning/code/agentic repos + GSM8K train + OpenThoughts
     _add_prompt_stream("XiaomiMiMo/MiMo-V2.6-RL-oss", "code", max_per_source)
     _add_prompt_stream("XiaomiMiMo/MiMo-V2.6-RL-oss", "general", max_per_source // 2)
-    _add_prompt_stream("alphaXiv/AgentAlphaXiv", None, max_per_source)
-    _add_prompt_stream("SALT-NLP/SWE-chat", None, max_per_source)
+    _add_prompt_stream("SALT-NLP/SWE-chat", "conversations", max_per_source)
     _add_prompt_stream("open-r1/OpenThoughts-114k-math", None, max_per_source)
     _add_prompt_stream("open-thoughts/OpenThoughts3-1.2M", None, max_per_source)
 

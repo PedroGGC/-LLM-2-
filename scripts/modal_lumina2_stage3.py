@@ -36,7 +36,7 @@ image = (
     )
     .pip_install("torchvision", "flash-linear-attention")
     .pip_install("peft", "pillow-avif-plugin")
-    .pip_install("kernels==0.18.2")
+    .pip_install("kernels==0.18.2", "compressed-tensors")
     .add_local_dir("src", remote_path="/workspace/src")
     .add_local_dir("scripts", remote_path="/workspace/scripts")
 )
@@ -52,14 +52,14 @@ image = (
     volumes={"/vol": vol},
 )
 def run_stage3_opd(
-    opd_steps: int = 200,
+    opd_steps: int = 100,
     grad_accum: int = 4,
-    lr: float = 6e-5,
+    lr: float = 5e-5,
 ) -> dict:
     env = dict(os.environ)
     env["PYTHONPATH"] = "/workspace/src"
     env["HF_HOME"] = "/vol/hf_cache"
-    out_dir = "/vol/lumina_2_9b_stage3_ckpt"
+    out_dir = "/vol/lumina_2_9b_stage3b_swift_ckpt"
 
     cmd = [
         sys.executable,
@@ -67,9 +67,9 @@ def run_stage3_opd(
         "--student-dir",
         "/vol/lumina_2_9b_stage2_ckpt",
         "--teacher-primary",
-        "Qwen/Qwen3.8-27B-FP8",
+        "d0xin/Swift-1.5-Qwen3.8-27B-Uncensored-FP8",
         "--teacher-fallback",
-        "Qwen/Qwen3.8-27B-FP8",
+        "realderpz/Swift-1.5-Qwen3.8-27B-FP8",
         "--opd-steps",
         str(opd_steps),
         "--grad-accum",
