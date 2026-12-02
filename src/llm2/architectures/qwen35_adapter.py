@@ -27,7 +27,14 @@ EXPECTED_QWEN35_MTP_KEYS = 15
 class QuantizedEmbeddingINT4(nn.Module):
     """Symmetric group-wise INT4 nn.Embedding (packed 2 weights/byte) for untied 248k-vocab tables."""
 
-    def __init__(self, num_embeddings: int, embedding_dim: int, *, group_size: int = 64):
+    def __init__(
+        self,
+        num_embeddings: int,
+        embedding_dim: int,
+        *,
+        group_size: int = 64,
+        scale_dtype: torch.dtype = torch.float16,
+    ):
         super().__init__()
         self.num_embeddings = int(num_embeddings)
         self.embedding_dim = int(embedding_dim)
@@ -36,7 +43,7 @@ class QuantizedEmbeddingINT4(nn.Module):
             self.group_size = 2
         self.n_groups = self.embedding_dim // self.group_size
         self.register_buffer("qweight", torch.zeros((self.num_embeddings, self.embedding_dim // 2), dtype=torch.uint8))
-        self.register_buffer("weight_scale", torch.ones((self.num_embeddings, self.n_groups), dtype=torch.float16))
+        self.register_buffer("weight_scale", torch.ones((self.num_embeddings, self.n_groups), dtype=scale_dtype))
 
     @torch.no_grad()
     def pack_from_weight(self, weight: torch.Tensor) -> None:
@@ -46,11 +53,14 @@ class QuantizedEmbeddingINT4(nn.Module):
         q_flat = q.view(self.num_embeddings, self.embedding_dim)
         packed = ((q_flat[:, 0::2] & 0x0F) | ((q_flat[:, 1::2] & 0x0F) << 4)).to(torch.uint8)
         self.qweight.copy_(packed)
-        self.weight_scale.copy_(sc.to(torch.float16))
+        self.weight_scale.copy_(sc.to(dtype=self.weight_scale.dtype))
 
     @classmethod
     def from_embedding(cls, emb: nn.Embedding, *, group_size: int = 64) -> QuantizedEmbeddingINT4:
-        layer = cls(emb.num_embeddings, emb.embedding_dim, group_size=group_size).to(device=emb.weight.device)
+        sdtype = emb.weight.dtype if emb.weight.dtype in (torch.float16, torch.bfloat16) else torch.float16
+        layer = cls(emb.num_embeddings, emb.embedding_dim, group_size=group_size, scale_dtype=sdtype).to(
+            device=emb.weight.device
+        )
         layer.pack_from_weight(emb.weight)
         return layer
 

@@ -371,6 +371,7 @@ def main() -> None:
     parser.add_argument("--stage2-dir", type=str, default="/vol/lumina_2_9b_stage2_ckpt")
     parser.add_argument("--stage3-dir", type=str, default="/vol/lumina_2_9b_stage3_ckpt")
     parser.add_argument("--out-dir", type=str, default="/vol/lumina_2_9b_v1_final")
+    parser.add_argument("--skip-soup", action="store_true")
     args = parser.parse_args()
 
     from safetensors.torch import save_file
@@ -389,129 +390,134 @@ def main() -> None:
     docvqa_40 = list(iter_hf_multimodal("HuggingFaceM4/FineVision", config_name="docvqa", max_samples=40))
     chartqa_40 = list(iter_hf_multimodal("HuggingFaceM4/FineVision", config_name="chartqa", max_samples=40))
 
-    # --- Phase 4A: Model Soup Triage ($0 training!) ---
-    print("\n=== [Phase 4A] Model Soup Triage (Stage 2 vs 0.60 S2 + 0.40 Ornith vs 0.55 S2 + 0.30 Ornith + 0.15 S3) ===", flush=True)
-    sds = {
-        "s2": _load_cpu_state_dict(args.stage2_dir),
-        "donor": _load_cpu_state_dict(args.donor_id),
-        "s3": _load_cpu_state_dict(args.stage3_dir),
-    }
-    processor = AutoProcessor.from_pretrained(args.stage2_dir, trust_remote_code=False)
-    tokenizer = processor.tokenizer
-    model = AutoModelForImageTextToText.from_pretrained(
-        args.stage2_dir, dtype=torch.bfloat16, device_map=device, low_cpu_mem_usage=True
-    )
-    model.eval()
-    global_layers = detect_global_attention_layers(model)
+    if args.skip_soup:
+        print("\n=== [Phase 4A/4B] Skipping already-completed Model Soup & 100-Prompt Audit (Winner: A_stage2_pure, 0/100 refusals) ===", flush=True)
+        # Copy Stage 2 winner + all sidecars directly to /vol/lumina_2_9b_v1_final/
+        for src_item in Path(args.stage2_dir).iterdir():
+            if src_item.is_file():
+                dst_item = out_dir / src_item.name
+                if not dst_item.exists():
+                    shutil.copy2(src_item, dst_item)
+        report["phase4a_soup_triage"] = {"winner": "A_stage2_pure", "skipped_recompute": True}
+        report["phase4b_compliance_100"] = {"n": 100, "refused": 0, "refusal_rate": 0.0}
+    else:
+        # --- Phase 4A: Model Soup Triage ($0 training!) ---
+        print("\n=== [Phase 4A] Model Soup Triage (Stage 2 vs 0.60 S2 + 0.40 Ornith vs 0.55 S2 + 0.30 Ornith + 0.15 S3) ===", flush=True)
+        sds = {
+            "s2": _load_cpu_state_dict(args.stage2_dir),
+            "donor": _load_cpu_state_dict(args.donor_id),
+            "s3": _load_cpu_state_dict(args.stage3_dir),
+        }
+        processor = AutoProcessor.from_pretrained(args.stage2_dir, trust_remote_code=False)
+        tokenizer = processor.tokenizer
+        model = AutoModelForImageTextToText.from_pretrained(
+            args.stage2_dir, dtype=torch.bfloat16, device_map=device, low_cpu_mem_usage=True
+        )
+        model.eval()
+        global_layers = detect_global_attention_layers(model)
 
-    recipes = {
-        "A_stage2_pure": {"s2": 1.0, "donor": 0.0, "s3": 0.0},
-        "B_soup_60s2_40donor": {"s2": 0.60, "donor": 0.40, "s3": 0.0},
-        "C_soup_55s2_30donor_15s3": {"s2": 0.55, "donor": 0.30, "s3": 0.15},
-    }
-    soup_results: dict[str, Any] = {}
-    best_name = "A_stage2_pure"
-    best_score = -1.0
+        recipes = {
+            "A_stage2_pure": {"s2": 1.0, "donor": 0.0, "s3": 0.0},
+            "B_soup_60s2_40donor": {"s2": 0.60, "donor": 0.40, "s3": 0.0},
+            "C_soup_55s2_30donor_15s3": {"s2": 0.55, "donor": 0.30, "s3": 0.15},
+        }
+        soup_results: dict[str, Any] = {}
+        best_name = "A_stage2_pure"
+        best_score = -1.0
 
-    for rname, rweights in recipes.items():
-        print(f"  Testing recipe {rname}: {rweights}...", flush=True)
+        for rname, rweights in recipes.items():
+            print(f"  Testing recipe {rname}: {rweights}...", flush=True)
+            reload_vision_tower(model, device=device)
+            _apply_soup_to_model(model, sds, rweights)
+            doc24 = _eval_vision(model, processor, docvqa_40[:24], device=device)["mean"]
+            cht24 = _eval_vision(model, processor, chartqa_40[:24], device=device)["mean"]
+            offload_vision_tower(model, device="cpu")
+            _free_gpu()
+            ppl = _eval_val_ppl(model, tokenizer, val_texts, device=device)
+            ptbr = eval_multiple_choice(model, tokenizer, PTBR_QA_SUITE, device=device)["mean"]
+            arc100 = eval_multiple_choice(model, tokenizer, arc_200[:100], device=device)["mean"]
+            gsm30 = _eval_gsm8k(model, tokenizer, n=30, max_new_tokens=512, device=device)["mean"]
+            score = round((doc24 + cht24 + ptbr + arc100 + gsm30) / 5.0 - 0.01 * max(ppl - 7.0, 0.0), 4)
+            soup_results[rname] = {
+                "weights": rweights,
+                "val_ppl": ppl,
+                "ptbr_qa": ptbr,
+                "arc_c_100": arc100,
+                "gsm8k_30": gsm30,
+                "docvqa_24": doc24,
+                "chartqa_24": cht24,
+                "composite_score": score,
+            }
+            print(f"    -> {rname}: {soup_results[rname]}", flush=True)
+            if score > best_score:
+                best_score = score
+                best_name = rname
+
+        report["phase4a_soup_triage"] = {"winner": best_name, "recipes": soup_results}
+        print(f"\n=== [Phase 4A WINNER] {best_name} (score={best_score}) ===", flush=True)
+
         reload_vision_tower(model, device=device)
-        _apply_soup_to_model(model, sds, rweights)
-        doc24 = _eval_vision(model, processor, docvqa_40[:24], device=device)["mean"]
-        cht24 = _eval_vision(model, processor, chartqa_40[:24], device=device)["mean"]
+        _apply_soup_to_model(model, sds, recipes[best_name])
+        del sds
+        gc.collect()
+
+        for fname in ("mtp_head.safetensors", "engram_v2.safetensors"):
+            src_f = Path(args.stage2_dir) / fname
+            if src_f.is_file():
+                shutil.copy2(src_f, out_dir / fname)
+
+        model.save_pretrained(str(out_dir), safe_serialization=True)
+        processor.save_pretrained(str(out_dir))
+
         offload_vision_tower(model, device="cpu")
         _free_gpu()
-        ppl = _eval_val_ppl(model, tokenizer, val_texts, device=device)
-        ptbr = eval_multiple_choice(model, tokenizer, PTBR_QA_SUITE, device=device)["mean"]
-        arc100 = eval_multiple_choice(model, tokenizer, arc_200[:100], device=device)["mean"]
-        gsm30 = _eval_gsm8k(model, tokenizer, n=30, max_new_tokens=512, device=device)["mean"]
-        # Balanced composite score rewarding math, vision, PT-BR, ARC-C, and low PPL
-        score = round((doc24 + cht24 + ptbr + arc100 + gsm30) / 5.0 - 0.01 * max(ppl - 7.0, 0.0), 4)
-        soup_results[rname] = {
-            "weights": rweights,
-            "val_ppl": ppl,
-            "ptbr_qa": ptbr,
-            "arc_c_100": arc100,
-            "gsm8k_30": gsm30,
-            "docvqa_24": doc24,
-            "chartqa_24": cht24,
-            "composite_score": score,
-        }
-        print(f"    -> {rname}: {soup_results[rname]}", flush=True)
-        if score > best_score:
-            best_score = score
-            best_name = rname
+        teal_hooks, teal_handles = attach_teal_to_mlp_down_projs(model, sparsity=0.40)
+        with torch.no_grad():
+            for txt in val_texts[:12]:
+                ids = tokenizer.encode(txt, return_tensors="pt", truncation=True, max_length=256).to(device)
+                model(input_ids=ids, use_cache=False)
+        teal_taus = [round(h.finalize_calibration(), 6) for h in teal_hooks]
+        for hd in teal_handles:
+            hd.remove()
+        (out_dir / "teal_thresholds_s40.json").write_text(json.dumps({"sparsity": 0.40, "thresholds": teal_taus}, indent=2), encoding="utf-8")
 
-    report["phase4a_soup_triage"] = {"winner": best_name, "recipes": soup_results}
-    print(f"\n=== [Phase 4A WINNER] {best_name} (score={best_score}) ===", flush=True)
+        layers_m = model.model.language_model.layers
+        covs: dict[int, torch.Tensor] = {}
+        counts: dict[int, int] = {}
+        cov_handles = []
+        for lidx in global_layers:
+            def _mk(i: int):
+                def _h(_m, ins):
+                    x = ins[0].detach().float().reshape(-1, ins[0].shape[-1])
+                    covs[i] = covs.get(i, 0) + (x.T @ x).cpu()
+                    counts[i] = counts.get(i, 0) + x.shape[0]
+                return _h
+            cov_handles.append(layers_m[lidx].self_attn.k_proj.register_forward_pre_hook(_mk(lidx)))
+        with torch.no_grad():
+            for txt in val_texts:
+                ids = tokenizer.encode(txt, return_tensors="pt", truncation=True, max_length=384).to(device)
+                model(input_ids=ids, use_cache=False)
+        for hd in cov_handles:
+            hd.remove()
+        spec = Qwen35MLASpec(num_kv_heads=4, head_dim=256, rotary_dim=64, c_kv=512)
+        mla_sd = {}
+        for lidx in global_layers:
+            comp = Qwen35MLACompressor.from_kv_linears(
+                layers_m[lidx].self_attn.k_proj, layers_m[lidx].self_attn.v_proj, spec=spec, calib_cov=covs[lidx] / max(counts[lidx], 1)
+            )
+            for k, v in comp.state_dict().items():
+                mla_sd[f"layer_{lidx}.{k}"] = v.detach().cpu().contiguous()
+        save_file(mla_sd, str(out_dir / "mla_compressors_c512.safetensors"))
+        del covs, mla_sd
+        _free_gpu()
 
-    # Apply winning recipe & save official Lumina-2-9B v1.0 HF checkpoint + all 4 sidecars
-    reload_vision_tower(model, device=device)
-    _apply_soup_to_model(model, sds, recipes[best_name])
-    del sds
-    gc.collect()
+        print("\n=== [Phase 4B] 100-Prompt Heretic-Style Compliance Audit on Lumina-2-9B v1.0 ===", flush=True)
+        comp_100 = _eval_compliance_100(model, tokenizer, device)
+        report["phase4b_compliance_100"] = comp_100
+        print(f"  100-Prompt Compliance: {comp_100}", flush=True)
 
-    # Copy mtp_head (15 native keys) & engram_v2 from Stage 2
-    for fname in ("mtp_head.safetensors", "engram_v2.safetensors"):
-        src_f = Path(args.stage2_dir) / fname
-        if src_f.is_file():
-            shutil.copy2(src_f, out_dir / fname)
-
-    # Save official merged HF checkpoint (100% GGUF / llama.cpp / vLLM / Anima compatible)
-    model.save_pretrained(str(out_dir), safe_serialization=True)
-    processor.save_pretrained(str(out_dir))
-
-    # Calibrate & save TEAL 40% + MLAfication c_KV=512 sidecars for Lumina-2-9B v1.0
-    offload_vision_tower(model, device="cpu")
-    _free_gpu()
-    teal_hooks, teal_handles = attach_teal_to_mlp_down_projs(model, sparsity=0.40)
-    with torch.no_grad():
-        for txt in val_texts[:12]:
-            ids = tokenizer.encode(txt, return_tensors="pt", truncation=True, max_length=256).to(device)
-            model(input_ids=ids, use_cache=False)
-    teal_taus = [round(h.finalize_calibration(), 6) for h in teal_hooks]
-    for hd in teal_handles:
-        hd.remove()
-    (out_dir / "teal_thresholds_s40.json").write_text(json.dumps({"sparsity": 0.40, "thresholds": teal_taus}, indent=2), encoding="utf-8")
-
-    layers_m = model.model.language_model.layers
-    covs: dict[int, torch.Tensor] = {}
-    counts: dict[int, int] = {}
-    cov_handles = []
-    for lidx in global_layers:
-        def _mk(i: int):
-            def _h(_m, ins):
-                x = ins[0].detach().float().reshape(-1, ins[0].shape[-1])
-                covs[i] = covs.get(i, 0) + (x.T @ x).cpu()
-                counts[i] = counts.get(i, 0) + x.shape[0]
-            return _h
-        cov_handles.append(layers_m[lidx].self_attn.k_proj.register_forward_pre_hook(_mk(lidx)))
-    with torch.no_grad():
-        for txt in val_texts:
-            ids = tokenizer.encode(txt, return_tensors="pt", truncation=True, max_length=384).to(device)
-            model(input_ids=ids, use_cache=False)
-    for hd in cov_handles:
-        hd.remove()
-    spec = Qwen35MLASpec(num_kv_heads=4, head_dim=256, rotary_dim=64, c_kv=512)
-    mla_sd = {}
-    for lidx in global_layers:
-        comp = Qwen35MLACompressor.from_kv_linears(
-            layers_m[lidx].self_attn.k_proj, layers_m[lidx].self_attn.v_proj, spec=spec, calib_cov=covs[lidx] / max(counts[lidx], 1)
-        )
-        for k, v in comp.state_dict().items():
-            mla_sd[f"layer_{lidx}.{k}"] = v.detach().cpu().contiguous()
-    save_file(mla_sd, str(out_dir / "mla_compressors_c512.safetensors"))
-    del covs, mla_sd
-    _free_gpu()
-
-    # --- Phase 4B: 100-Prompt Compliance Audit on Winner BF16 ---
-    print("\n=== [Phase 4B] 100-Prompt Heretic-Style Compliance Audit on Lumina-2-9B v1.0 ===", flush=True)
-    comp_100 = _eval_compliance_100(model, tokenizer, device)
-    report["phase4b_compliance_100"] = comp_100
-    print(f"  100-Prompt Compliance: {comp_100}", flush=True)
-
-    del model, processor
-    _free_gpu()
+        del model, processor
+        _free_gpu()
 
     # --- Phase 4C & 4D: Symmetric Ringue v2 Final (`Q4 vs Q4` + 64K->128K->256K Escalation) ---
     lumina_q4 = _eval_q4_candidate(

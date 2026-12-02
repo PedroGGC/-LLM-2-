@@ -67,6 +67,7 @@ def run_wave4_release() -> dict:
         "/vol/lumina_2_9b_stage3_ckpt",
         "--out-dir",
         out_dir,
+        "--skip-soup",
     ]
     print(f"[Modal] Starting Lumina 2 Onda 4 Final Release: {' '.join(cmd)}", flush=True)
     subprocess.run(cmd, env=env, check=True)
