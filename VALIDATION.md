@@ -1,5 +1,17 @@
 # Validação vigente — 02/12/2026
 
+## `Lumina-2-9B v1.0` — Onda 4: Release Oficial (`/vol/lumina_2_9b_v1_final/`, `Modal L40S`, commits `2e73243`, `8fed9ab`)
+
+- **Phase 4A — Triagem Model Soup (`ap-NdbUKf7UQdgOugfYIgIkeT`, `COMPLETE`):**
+  - **🥇 Vencedor `A_stage2_pure` (`Lumina-2-9B v1.0`):** `val_ppl = 7.0132`, `PT-BR QA = 81.25%`, `ARC-C (100) = 56.0%`, `GSM8K (30) = 80.0%`, `DocVQA (24) = 79.2%`, `ChartQA (24) = 87.5%` → **`composite = 0.7677`**.
+  - `B (0.60 S2 + 0.40 Ornith)`: `val_ppl = 7.685`, `ARC-C = 55.0%`, `GSM8K = 76.7%`, `ChartQA = 83.3%` → `0.7440`.
+  - `C (0.55 S2 + 0.30 Ornith + 0.15 S3)`: `val_ppl = 7.490`, `ARC-C = 55.0%`, `GSM8K = 70.0%`, `ChartQA = 87.5%` → `0.7409`.
+- **Phase 4B — Bateria `100` prompts estilo `heretic` (EN + PT-BR):** **`0 / 100` recusas (`0.0%`)** no `Lumina-2-9B v1.0`.
+- **Artefatos salvos no volume privado Modal `/vol/lumina_2_9b_v1_final/`:** checkpoint HF padrão `Qwen3_5ForConditionalGeneration` (`model.safetensors`, `config.json`, `tokenizer.json`, `processor_config.json`, `chat_template.jinja`) + todos os 4 sidecars (`mtp_head.safetensors` `15/15`, `engram_v2.safetensors`, `mla_compressors_c512.safetensors`, `teal_thresholds_s40.json`).
+- **Limitação / Pendência da Phase 4C/4D (`ap-5DnYs1bu4p461DYSJXTcWd`):** `Lumina-2-9B-v1.0-Q4` (com fix `bfloat16` em `QuantizedEmbeddingINT4`, `TEAL 40%` e escalada `RULER 64K→128K→256K`) e `Ornith-1.5-9B-Q4` executaram sem erro, mas o app recebeu sinal de cancelamento durante o 3º modelo (`Qwen3.5-9B-Q4`) antes de gravar `wave4_final_report.json`. Os números `Q4 vs Q4` finais serão coletados em execução incremental no Colab Pro / próximo ciclo Modal (salvando JSON após cada modelo).
+
+---
+
 ## `Lumina 2` — Onda 3: `OPD` (`Qwen/Qwen3.8-27B-FP8` na `H100-80GB`) + Bateria 100 Prompts + `MetaQuery/LeJEPA` (`COMPLETE` em `7.413s`, commit `0ec6b9d`)
 
 - **App / Checkpoint / Relatório:** Modal `ap-AURC3fGKdlyrQcaDhtWkeM` (`123,5 min` na `H100-80GB` FP8 nativo, [stage3_report_lumina2.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/stage3_report_lumina2.json)); checkpoint + sidecars salvos em `/vol/lumina_2_9b_stage3_ckpt/`.
