@@ -539,8 +539,10 @@ def main() -> None:
     )
     global_layers = detect_global_attention_layers(student)
 
-    # Load FP8 Teacher on H100-80GB
+    # Load FP8 Teacher on H100-80GB (offload unused teacher ViT to CPU to maximize H100 headroom)
     teacher, teacher_used = _load_teacher_fp8(args.teacher_primary, args.teacher_fallback, device)
+    offload_vision_tower(teacher, device="cpu")
+    _free_gpu()
     report["teacher_used"] = teacher_used
 
     # Prepare datasets (using HF_TOKEN from lumina-secrets for multi-pixmo-cap)
@@ -653,17 +655,23 @@ def main() -> None:
                     skipped_refusals += 1
                     continue
 
-                # Teacher forward (FP8 no_grad) + Student forward (BF16 grad)
+                # Teacher forward (FP8 no_grad) -> slice ONLY response tokens to cut peak KL VRAM 4x
+                resp_start = max(p_ids.shape[1] - 1, 0)
                 with torch.no_grad():
-                    t_logits = teacher(input_ids=roll, use_cache=False).logits[:, :-1, :]
-                student.train()
-                s_logits = student(input_ids=roll, use_cache=False).logits[:, :-1, :]
+                    t_logits_resp = teacher(input_ids=roll, use_cache=False).logits[:, resp_start:-1, :].detach()
+                torch.cuda.empty_cache()
 
-                # Mask to score only the generated response tokens
-                resp_mask = torch.zeros(roll.shape[0], roll.shape[1] - 1, device=device, dtype=torch.float32)
-                resp_mask[:, max(p_ids.shape[1] - 1, 0) :] = 1.0
-                kl = stable_kl_div(s_logits, t_logits, temperature=1.5, mode="ospd", mask=resp_mask)
-                ce = F.cross_entropy(s_logits.float().reshape(-1, s_logits.shape[-1]), roll[:, 1:].reshape(-1))
+                # Student forward (BF16 grad)
+                student.train()
+                s_logits_all = student(input_ids=roll, use_cache=False).logits[:, :-1, :]
+                s_logits_resp = s_logits_all[:, resp_start:, :]
+                kl = stable_kl_div(s_logits_resp, t_logits_resp, temperature=1.5, mode="ospd")
+                del t_logits_resp
+                ce = F.cross_entropy(
+                    s_logits_resp.float().reshape(-1, s_logits_resp.shape[-1]),
+                    roll[:, resp_start + 1 :].reshape(-1),
+                )
+                del s_logits_all, s_logits_resp
                 loss = (kl + args.ce_weight * ce) / args.grad_accum
                 loss.backward()
                 step_kl += float(kl.item())
