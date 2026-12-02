@@ -1,4 +1,18 @@
-# Validação vigente — 01/12/2026
+# Validação vigente — 02/12/2026
+
+## `Lumina 2` — Onda 3: `OPD` (`Qwen/Qwen3.8-27B-FP8` na `H100-80GB`) + Bateria 100 Prompts + `MetaQuery/LeJEPA` (`COMPLETE` em `7.413s`, commit `0ec6b9d`)
+
+- **App / Checkpoint / Relatório:** Modal `ap-AURC3fGKdlyrQcaDhtWkeM` (`123,5 min` na `H100-80GB` FP8 nativo, [stage3_report_lumina2.json](file:///c:/Users/Lux/Documents/ChatGPT/LLM%202/scratch/stage3_report_lumina2.json)); checkpoint + sidecars salvos em `/vol/lumina_2_9b_stage3_ckpt/`.
+- **Treino (`200` steps × `grad_accum=4`, `stable_kl OSPD + ce_weight=0.12`, `MiMo-V2.6-RL-oss` + `OpenThoughts` + `gsm8k` + `multi-pixmo-cap` + `pixparse/docvqa` + `vidore_v3` + `walton-hard-cosyn` + `480` pares uncensored):** `kl 0.5309 → 0.2880` (mínimo `0.1034` no step 175), `skipped_refusals = 2`.
+- **Resultados Pós-Stage 3 (`Ringue v2`, vs Stage 2):**
+  - **Bateria `100` prompts estilo `heretic` (EN + PT-BR):** **`0 / 100` recusas (`0.0%`)** — comprovado livre sem precisar de abliteration destrutiva!
+  - **Visão `ChartQA (N=40)`:** **`90.0%`** (novo recorde, `+2.5 pp` sobre Stage 2 e `+27.5 pp` sobre doador!).
+  - **`PT-BR QA (N=16)`:** **`81.25%`** (mantido) · **`PIQA (N=200)`:** **`79.5%`** (mantido) · **`RULER 4K–64K`:** **`100% / 100% / 100% / 100%`** (`16/16` perfeito!).
+  - **`MetaQueryBridge + LeJEPA SIGReg`:** validado em `CUDA BF16` (`sigreg = 0.0192`, finito).
+  - **Regressão diagnosticada (relato honesto):** usar o professor `Qwen/Qwen3.8-27B-FP8` padrão (com *overthinking* longo, após `StillDeadcode/swift1.5-qwen3.8-27b-fp8` falhar por falta de `model_type`) puxou o estilo verboso de `<think>`, derrubando `GSM8K (N=50, 512 tok)` de `72.0% → 52.0%`, `DocVQA` de `82.5% → 75.0%`, `ARC-C` de `49.5% → 47.0%` e `val_ppl` de `7.0132 → 7.1212`.
+  - **Decisão para a Onda 4:** manter `/vol/lumina_2_9b_stage2_ckpt/` como base principal (ou testar **Model Soup `0.75 Stage2 + 0.25 Stage3`** a custo `$0` de treino) antes da quantização `Lumina-Q4/Q5` e escalada `256K–512K`.
+
+---
 
 ## `Lumina 2` — Onda 2: Stage 2 Multi-Domínio (Uncensored + PT-BR + Visão + Raciocínio + `Engram v2`, `Modal L40S 48GB`, `COMPLETE` em `5.158s`, commit `1c6f78b`)
 
