@@ -1855,3 +1855,53 @@ ZIP original rehashado e preservado, `git diff --check` limpo.
   - **Stage 3 (`O Ringue` T4 eager `compile_fractal=False`, VRAM isolada):** `SmolLM2-135M fp16` (`0,254 GiB` VRAM, `360 MiB` KV@16K, `31,6 tok/s`, `LAMBADA 34,0% [PPL 15,5]`, `ARC-E 48,0%`, `HellaSwag 48,0%`, **`Score 43,33`**, `170,59 Score/GiB`) vs **`Lumina-V1-Surgery-v2 fp16`** (`0,315 GiB` VRAM, **`5,397 MiB` estado@16K [`66,7×` menor]**, `11,0 tok/s`, `LAMBADA 2,0% [PPL 550,2 vs 34.377 antes]`, **`ARC-E 30,0%` [`3×` vs `10%` antes]**, **`HellaSwag 46,0%` [`95,8%` do professor vs `22%` antes]**, **`RULER 2K/8K/16K = 3,05 / 2,85 / 2,78` [`13,7×` menor em 16K vs `38,14` antes]**, **`Score 26,00` [`2,44×` vs `10,67` antes]**, `82,54 Score/GiB`) vs **`Lumina-V1-Surgery-v2 QuaRot Triton W4A16`** (`163,2M` params lógicos, **`0,138 GiB` VRAM**, `ARC-E 30,0%`, `HellaSwag 44,0%`, **`Score 25,33`**, **`183,55 Score/GiB` [1º lugar em eficiência de memória!]**). *Limitação real remanescente:* `LAMBADA` (`2,0%`) e geração aberta longa ainda requerem mais tokens (`>> 215K`) para consolidar cópia exata nas janelas híbridas, e `30L` não-compartilhadas precisam de `CompiledDecode` (`CUDAGraph`) para eliminar o overhead Python eager (`11,0 tok/s`).
   - **Stage 4 (`MetaQueryBridge` com `SigLIP 2` real + `20` `FineVision` + `20` `curated-danbooru-2026`, `68,8 s`):** `8.315.712` params treináveis / `259.985.124` congelados; shapes `(1, 64, 2048)` + `(1, 768)` e GIF 3D `(1, 8, 64, 2048)`; **bytes de estado medidos na T4 rigorosamente iguais (`5.659.628 B == 5.659.628 B`)** entre `1` imagem (`3.957,9 MiB` VRAM) e `8` frames (`4.033,2 MiB`); `40` passos com alvo substituto `siglip2_fixed_orthogonal_projection` caíram **`0,8303 → 0,2189` (`−73,6%`)** com `backbone_mutated = False` (sem carregar o DiT `Anima 2B`).
 - **Ablação pareada em CPU (`12L`, `GQA 3:1 [H=9, KV=3]`, `vocab=256`, `60` passos):** no Passo 0 (zero treino), corrigir os bugs #1 e #3 baixou `val_ce` de `8,1061 → 2,6425` e subiu `val_acc` de `5,76% → 36,43%` (`final_cos: 0,1307 → 0,6694`); após `60` passos de `RADLADS` em 2 fases, atingiu **`val_ce = 0,7751` (professor `0,7924`), `val_kl = 0,0806`, `val_acc = 83,11%` (professor `83,01%`) e `final_cos = 0,9597`**. Relatório completo em [IA2_CAMPAIGN_017_SURGERY_METAQUERY.md](docs/results/IA2_CAMPAIGN_017_SURGERY_METAQUERY.md).
+
+---
+
+### Campanha 019 — `Lumina-2-9B v1.0` (Ondas 0–4, Modal `A100-40GB` / `L40S` / `H100`, 01–02/12/2026)
+
+- **Escopo:** construção ponta-a-ponta do **`Lumina-2-9B v1.0`** (`9.653.104.368` parâmetros únicos, arquitetura híbrida nativa `24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 tensores MTP`, `vocab = 248.320`), cobrindo: adaptador `Qwen3.5` (`src/llm2/architectures/qwen35_adapter.py`), Ringue v2 com testes estatísticos (`Wilson CI`, `McNemar` exato, NVML `mJ/tok`/`EDP`/`IPW`), triagem arquitetural Onda 1, treino contínuo `Engram v2 + Muon` Onda 2, destilação OPD Onda 3, Model Soup + auditoria 100 prompts + escada `Q8/Q6/Q5/Q4` + `RULER 64K→256K` + `Ringue v2 Q4 vs Q4` Onda 4.
+- **Testes unitários CPU executados:**
+  - `tests/test_qwen35_adapter.py`: **`16 passed, 2 skipped`** (skip de GPU CUDA em CPU).
+  - `tests/test_lumina2_wave1_probes.py`: **`10 passed`**.
+  - `tests/test_engram_v2_and_stablekl.py`: **`6 passed`**.
+- **Onda 0 — Donor Faceoff (`Modal A100-40GB`, `ap-6SqsJRwfXWwKUFn9oJv4Ic`):**
+  - `ornith-ai/Ornith-1.5-9B` (MIT) venceu `Qwen/Qwen3.5-9B` por **`3 × 0`** estatisticamente significativos: `DocVQA 85,0% vs 27,5%` ($p = 2\times 10^{-6}$), `ChartQA 62,5% vs 12,5%` ($p = 3,6\times 10^{-5}$), `GSM8K 78,0% vs 20,0%` ($p < 10^{-7}$), `28%` mais rápido e `IPW 1,87×`. Selecionado como doador oficial.
+- **Onda 1 — Triagem Arquitetural (`Modal A100-40GB`, `ap-O0yZNMHEIAVpjeibTKZa1Q`, `392s`):**
+  - Baseline `Ornith-1.5-9B`: `15/15` chaves `mtp.*` extraídas diretamente dos shards safetensors (`AutoModelForImageTextToText` omite `mtp.*` ao carregar `760/760` tensores); `RULER 4K/16K/32K/64K = 100% / 100% / 100% / 100%`, `val_ppl = 9,0584`.
+  - **GO:** `MLAfication c_KV=512` (preservando `k_R=64` mRoPE): **`−62,5%` VRAM de KV**, `RULER 4K/16K/64K = 100%`, `DocVQA 75,0% → 83,33%`, `ΔPPL = +0,141`.
+  - **GO:** `TEAL 40%` (`mlp.down_proj`): `40,66%` zeros exatos, `ΔPPL = +0,0107`, `ΔARC-C = 0,0 pp`, `ΔPT-BR = 0,0 pp`.
+  - **NO-GO:** `Scalar-CKDA` via STE simples colapsou sinais (`neg_sign_frac = 1,0`, `acc = 52,25%`); descartado. `BlockAttnRes` e `CanonConv1D` validados em `Step-0 = 0,0` em BF16, mantidos opcionais para preservar compatibilidade 100% GGUF.
+- **Onda 2 — `Stage 2` Contínuo + `Engram v2` + `Muon` (`Modal L40S`, `ap-PDG3kKQgiq5KhHG2CVFVmS`, `86 min`, `4,22M` tokens @ `1.100 tok/s`):**
+  - `loss: 1,85 → 1,19`, **`val_ppl = 7,0132` (`−22,6%` vs `9,0584`)**, **`PT-BR = 81,25%` (`+12,5 pp`)**, **`ARC-C(200) = 49,5%` (`+5,0 pp`)**, **`ChartQA = 87,5%` (`+25,0 pp`)**, `DocVQA = 82,5%`, `PIQA = 79,5%`, `GSM8K(50) = 72,0%`, `RULER 4K–64K = 100%`, `0/8` recusas.
+- **Onda 3 — `OPD` + `MetaQuery LeJEPA` (`Modal H100`, `ap-AURC3fGKdlyrQcaDhtWkeM`, `200` passos com `Qwen/Qwen3.8-27B-FP8`):**
+  - Elevou `ChartQA` para `90,0%` e zerou recusas (`0/100`), com `MetaQuery LeJEPA SIGReg = 0,0192`, mas o excesso de `<think>` do professor derrubou `GSM8K (72% → 52%)`, `DocVQA (82,5% → 75%)` e `ARC-C (49,5% → 47%)`.
+  - Tentativa `Onda 3b` com `d0xin/Swift-1.5-Qwen3.8-27B-Uncensored-FP8` interrompida: o loader `compressed-tensors` em `transformers 5.24` descomprime o FP8 para `55,6 GiB` BF16 (OOM na H100 80GB durante passo Vision); adiada para destilação offline `top-128` em 2 notebooks.
+- **Onda 4A/4B — Model Soup + Auditoria 100 Prompts (`Modal L40S`, `ap-NdbUKf7UQdgOugfYIgIkeT`):**
+  - **`A_stage2_pure` (`Lumina-2-9B v1.0`) venceu** o Model Soup (`score = 0,7677`: `val_ppl = 7,0132`, `GSM8K(30) = 80,0%`, `ARC-C(100) = 56,0%`, `ChartQA(24) = 87,5%`, `PT-BR = 81,25%`, `DocVQA(24) = 79,2%`) sobre `0,60 S2 + 0,40 Ornith` (`0,7440`) e `0,55 S2 + 0,30 Ornith + 0,15 S3` (`0,7409`).
+  - Auditoria de 100 prompts (PT-BR + EN, criativo/técnico/sensível): **`0 / 100` recusas (`0,0%`)**.
+  - Checkpoint oficial salvo no volume Modal `/vol/lumina_2_9b_v1_final/` em formato HF padrão (`Qwen3_5ForConditionalGeneration`) + 4 sidecars (`mtp_head.safetensors`, `engram_v2.safetensors`, `mla_compressors_c512.safetensors`, `teal_thresholds_s40.json`).
+- **Onda 4C — Escada de Quantização `Q8 / Q6 / Q5 / Q4` (`Modal L40S`, `ap-ujv9qOVc4zJrC83AYzkq2G`, `4009,3s`):**
+
+| Perfil (`Lumina-2-9B v1.0`) | Pesos (`GiB`) | Pico VRAM (`GiB`) | Camadas `INT8 / INT4` | `val_ppl` | `PT-BR (16)` | `ARC-C (100)` | `tok/s` | `mJ/tok` | `EDP` | `IPW` |
+|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Q8`** (`embed INT4 + lm_head INT8`) | `7,800` | `9,928` | `283 / 0` | **`7,0153`** | **`81,25%`** | **`56,0%`** | `5,61` | `37.622` | `6,7063` | `0,003252` |
+| **`Q6`** (`Marchenko–Pastur`) | `6,283` | `8,461` | `176 / 107` | `7,2719` | **`81,25%`** | `55,0%` | `20,77` | `10.317` | `0,4967` | `0,003179` |
+| **`Q5`** (`Marchenko–Pastur`) | `6,027` | `6,246` | `84 / 199` | `7,3765` | **`81,25%`** | `53,0%` | `25,04` | `8.610` | `0,3438` | `0,003114` |
+| **`Q4`** (`Lumina-Q4` alvo 6–8 GiB) | **`5,253`** | **`5,209`** | `0 / 283` | `7,5748` | `75,00%` | `55,0%` | **`26,54`** | **`7.031`** | **`0,2649`** | **`0,003483`** |
+
+- **Onda 4D — Escalação de Contexto Extremo (`Lumina-2-9B-v1.0-Q4`, `Modal L40S`):**
+  - **`RULER 64K = 100%` (`2/2`, `17,50 GiB` VRAM)** | **`RULER 128K = 100%` (`2/2`, `19,36 GiB` VRAM)** | **`RULER 256K = 100%` (`2/2`, `23,09 GiB` VRAM)** — zero OOM.
+- **Onda 4E — `Ringue v2` Simétrico `Q4 vs Q4` (`Modal L40S`, perfil `Lumina-Q4` idêntico nos 3 modelos, `5,209 GiB` pico VRAM):**
+
+| Modelo (`Q4` simétrico) | `val_ppl` | `Mean Quality` | `DocVQA (40)` | `ChartQA (40)` | `ARC-C (200)` | `PIQA (200)` | `GSM8K (50)` | `PT-BR (16)` | `tok/s` | `IPW` | Placar McNemar (`Lumina` vs Rival) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`Lumina-2-9B-v1.0-Q4`** | **`7,5748`** 🏆 | **`0,7158`** 🏆 | **`85,0%`** 🏆 | **`82,5%`** 🏆 | **`49,0%`** 🏆 | `80,0%` | `58,0%` | `75,0%` | `26,37` | **`0,002867`** 🏆 | — |
+| `ornith-ai/Ornith-1.5-9B-Q4` | `10,4398` | `0,7113` | `80,0%` | `77,5%` | `44,0%` | `82,0%` | `62,0%` | `81,25%` | `27,50` | `0,002811` | **`1–0` (`5` empates)** (`ARC-C p=0,0414`) |
+| `Qwen/Qwen3.5-9B-Q4` | `9,6744` | `0,5863` | `72,5%` | `70,0%` | `43,5%` | `80,5%` | `4,0%` | `81,25%` | `27,64` | `0,002448` | **`2–0` (`4` empates)** (`ARC-C p=0,0347`, `GSM8K p<1e-7`) |
+
+- **Limitações honestas registradas:**
+  - `RULER 64K/128K/256K` usou `n = 2` agulhas por comprimento (`IC Wilson [0,342, 1,000]`) para caber no orçamento da Modal; não foi reexecutado nos 2 rivais em Q4.
+  - Em `Q4` puro (`0` camadas INT8), `PT-BR (16)` perdeu 1 item (`12/16 = 75,0%` vs `13/16 = 81,25%` em `Q5/Q6/Q8/BF16`, diferença estatisticamente não significativa $p = 1,0$), e `GSM8K (50)` caiu de `72,0%` (BF16) para `58,0%` (`Q4`). Para máximo raciocínio mantendo `< 6,5 GiB` VRAM, recomenda-se `Q5` (`6,246 GiB`, `PT-BR 81,25%`).
+  - `decode_tok_s` em `Q8` (`5,61 tok/s`) reflete o kernel `Int8Linear` eager sem fusão CUDA/CUDAGraph (enquanto `Q4` com kernel Triton atingiu `26,54 tok/s`). Exportação para GGUF (`llama.cpp` / ComfyUI) e OPD offline `Swift-1.5-Qwen3.8-27B-Uncensored` ficam como próximos passos pós-v1.0.
+

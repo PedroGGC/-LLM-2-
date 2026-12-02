@@ -6,7 +6,28 @@ Laboratório Python/PyTorch de pesquisa e engenharia em modelos de linguagem hí
 
 ---
 
-## 🏆 Estado Atual — `Lumina-1-4B v2` Finalizado (29/11/2026)
+## 🏆 Estado Atual — `Lumina-2-9B v1.0` Finalizado (02/12/2026)
+
+O **`Lumina-2-9B v1.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas**) combina a arquitetura híbrida nativa **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT) com **`Engram v2` em RAM CPU**, **`Muon` contínuo (Onda 2)**, **`MLAfication c_KV=512` (`−62,5%` KV)**, **`TEAL 40%`** e perfis **`Lumina-Q8/Q6/Q5/Q4`** (cabendo em **`5,209 GiB` de VRAM** no perfil `Q4`).
+
+### Placar Simétrico `Ringue v2` (`Q4 vs Q4` na `NVIDIA L40S`, `5,209 GiB` VRAM)
+
+| Modelo (`Lumina-Q4` idêntico) | `val_ppl` | `Mean Quality` | `DocVQA` | `ChartQA` | `ARC-C (200)` | `PIQA (200)` | `GSM8K (50)` | `PT-BR` | `IPW` | McNemar (`Lumina` vs Rival) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`Lumina-2-9B-v1.0-Q4`** | **`7,5748`** 🏆 | **`0,7158`** 🏆 | **`85,0%`** 🏆 | **`82,5%`** 🏆 | **`49,0%`** 🏆 | `80,0%` | `58,0%` | `75,0%`\* | **`0,002867`** 🏆 | — |
+| `ornith-ai/Ornith-1.5-9B-Q4` | `10,4398` | `0,7113` | `80,0%` | `77,5%` | `44,0%` | `82,0%` | `62,0%` | `81,25%` | `0,002811` | **`1–0`** (`ARC-C p=0,041`) |
+| `Qwen/Qwen3.5-9B-Q4` | `9,6744` | `0,5863` | `72,5%` | `70,0%` | `43,5%` | `80,5%` | `4,0%` | `81,25%` | `0,002448` | **`2–0`** (`ARC-C p=0,035`, `GSM8K p<1e-7`) |
+
+*\*Em `Q5/Q6/Q8/BF16`, `Lumina-2-9B v1.0` mantém **`81,25%`** em `PT-BR` e **`7,0132–7,3765`** de `val_ppl` (`Q5` cabe em `6,246 GiB` de VRAM a `25,04 tok/s`).*
+
+### Escada de Quantização (`Q8 → Q4`) & Contexto Extremo (`256K`)
+- **Escada `Lumina-2-9B v1.0` (`L40S`):** `Q8` (`9,93 GiB`, `ppl=7,0153`, `ARC-C(100)=56%`) → `Q6` (`8,46 GiB`, `ppl=7,2719`, `20,77 tok/s`) → **`Q5`** (`6,25 GiB`, `ppl=7,3765`, `25,04 tok/s`, `PT-BR=81,25%`) → **`Q4`** (**`5,209 GiB` VRAM**, **`26,54 tok/s`**, **`7.031 mJ/tok`**, **`IPW=0,003483`**).
+- **Contexto Extremo (`Lumina-2-9B-v1.0-Q4`):** **`RULER 64K = 100%`** (`17,50 GiB`) → **`128K = 100%`** (`19,36 GiB`) → **`256K = 100%`** (`23,09 GiB`), sem OOM.
+- **Alinhamento limpo:** **`0 / 100` recusas (`0,0%`)** na auditoria de 100 prompts (PT-BR + EN).
+
+---
+
+## 📦 Baseline Anterior — `Lumina-1-4B v2` Congelado (29/11/2026)
 
 O **`Lumina-1-4B v2`** (`4,071B` parâmetros, **Stages 1–3 concluídos e congelados**) converte 75% das camadas de atenção em recorrência linear **`GQA-DeltaNet`** de estado $O(1)$ (`27L`), preserva `9L` de atenção global posicionadas por **`HALO`** com **`KV-INT8` + `QSA` (`r=4, top=256`)**, e empacota pesos com kernels **Triton agrupados** (`Lumina-Q8 / Q6 / Q5 / Q4`) selecionados pelo espectro de **Marchenko–Pastur**.
 
