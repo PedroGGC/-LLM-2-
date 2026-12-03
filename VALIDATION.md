@@ -1905,3 +1905,31 @@ ZIP original rehashado e preservado, `git diff --check` limpo.
   - Em `Q4` puro (`0` camadas INT8), `PT-BR (16)` perdeu 1 item (`12/16 = 75,0%` vs `13/16 = 81,25%` em `Q5/Q6/Q8/BF16`, diferença estatisticamente não significativa $p = 1,0$), e `GSM8K (50)` caiu de `72,0%` (BF16) para `58,0%` (`Q4`). Para máximo raciocínio mantendo `< 6,5 GiB` VRAM, recomenda-se `Q5` (`6,246 GiB`, `PT-BR 81,25%`).
   - `decode_tok_s` em `Q8` (`5,61 tok/s`) reflete o kernel `Int8Linear` eager sem fusão CUDA/CUDAGraph (enquanto `Q4` com kernel Triton atingiu `26,54 tok/s`). Exportação para GGUF (`llama.cpp` / ComfyUI) e OPD offline `Swift-1.5-Qwen3.8-27B-Uncensored` ficam como próximos passos pós-v1.0.
 
+---
+
+### Campanha 020 — Exportação GGUF Oficial & Ringue Físico `llama.cpp` + `NVML` (`Kaggle 2× Tesla T4`, 02/12/2026)
+
+- **Ambiente real verificado:** Kaggle `2× NVIDIA Tesla T4` (`sm_75`, `30,7 GiB` VRAM total, CUDA `13.0`), `llama.cpp` compilado com `-DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=75`, kernel privado `aitherl/lumina-2-9b-gguf-export-and-nvml-ringue-t4x2` (v4, `KernelWorkerStatus.COMPLETE`), relatório em `scratch/kaggle_out_v4/gguf_ringue_t4x2_report.json`.
+- **Testes unitários CPU do harness:** `tests/test_gguf_harness.py` → **`3 passed`**.
+- **Artefatos publicados no Hugging Face (privados):**
+  - HF completo + 4 sidecars: `Lennister/Lumina-2-9B-v1.0`
+  - GGUF oficial (`F16`, `Q8_0`, `Q6_K`, `Q5_K_M`, `Q4_K_M` + `mmproj-Lumina-2-9B-v1.0-F16.gguf`): `Lennister/Lumina-2-9B-v1.0-GGUF`
+- **Placar Físico Real (`llama-bench -p 512 -n 128 -r 3` + `MultiGPUNVMLSampler`, `2× Tesla T4`):**
+
+| Modelo | Quant | Contexto (`-d`) | Arquivo (`GiB`) | Pico VRAM (`GiB`) | Prefill (`tok/s`) | Decode (`tok/s`) | Potência (`W`) | Energia (`mJ/tok`) | EDP |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Lumina-2-9B-v1.0`** | **`F16`** | `0` / `16K` | `16,690` | `16,739` / `17,358` | **`1.426,6`** / **`1.032,0`** | `16,66` / `16,11` | `70,5` / `114,2` | `4.229,9` / `7.088,8` | `0,2539` / `0,4400` |
+| **`Lumina-2-9B-v1.0`** | **`Q8_0`** | `0` / `16K` | `8,873` | `9,764` / `10,389` | `1.090,9` / `875,7` | **`28,49`** / **`26,99`** | `79,4` / `119,2` | **`2.786,6`** / **`4.415,7`** | `0,0978` / `0,1636` |
+| **`Lumina-2-9B-v1.0`** | **`Q5_K_M`** | `0` / `16K` | `6,049` | `7,293` / `7,918` | `1.008,4` / `811,9` | `37,18` / `34,79` | `81,6` / `120,2` | `2.193,7` / `3.455,0` | `0,0590` / `0,0993` |
+| **`Lumina-2-9B-v1.0`** | **`Q4_K_M`** | `0` / `16K` | `5,291` | **`6,655`** / **`7,280`** | `1.052,7` / `815,7` | **`41,19`** / **`37,94`** | `81,9` / `121,2` | **`1.988,6`** / **`3.195,6`** | **`0,0483`** / **`0,0842`** |
+| `Qwen3.5-9B` *(Unsloth)* | `BF16`\* | `0` / `16K` | `16,690` | `17,073` / `17,692` | `267,6` / `236,0` | `16,65` / `16,07` | `76,5` / `120,8` | `4.595,2` / `7.518,4` | `0,2760` / `0,4679` |
+| `Qwen3.5-9B` *(Unsloth)* | `Q8_0` | `0` / `16K` | `8,873` | `9,762` / `10,381` | `1.105,1` / `848,7` | `28,39` / `26,79` | `110,0` / `119,2` | `3.872,8` / `4.450,2` | `0,1364` / `0,1661` |
+| `Qwen3.5-9B` *(Unsloth)* | `Q4_K_M` | `0` / `16K` | `5,290` | `6,651` / `7,270` | `1.056,1` / `805,2` | `41,17` / `37,47` | `110,4` / `119,3` | `2.682,5` / `3.183,6` | `0,0652` / `0,0850` |
+| `Gemma-4-12B-it` *(Unsloth)* | `Q4_K_M` | `0` / `16K` | `6,633` | `8,676` / `9,371` | `698,7` / `501,4` | `28,85` / `26,27` | `89,1` / `119,7` | `3.089,8` / `4.554,6` | `0,1071` / `0,1734` |
+
+- **Destaques empíricos:**
+  - **Resolvido o gargalo do `Q8`:** no `llama.cpp` compilado, `Lumina-2-9B Q8_0` saltou de `5,61 tok/s` (PyTorch eager) para **`28,49 tok/s` (`5,08×`)** e **`2.786,6 mJ/tok`**, sendo mais rápido e mais econômico em `16K` (`26,99 tok/s`, `4.415,7 mJ/tok`) do que **`Gemma-4-12B-it` em `Q4_K_M`** (`26,27 tok/s`, `4.554,6 mJ/tok`).
+  - **Contra `Gemma-4-12B-it Q4_K_M`:** `Lumina-2-9B Q4_K_M` consome **`−23,3%` VRAM** (`6,66` vs `8,68 GiB`), entrega **`+42,8%` a `+44,4%` decode `tok/s`**, **`+50,7%` a `+62,7%` prefill `tok/s`**, **`−29,8%` a `−35,6%` energia (`mJ/tok`)** (`1.988,6 mJ/tok`, abaixo de `2 J/tok` num 9B na T4!) e **`2,06×–2,22×` melhor EDP**.
+  - **Limitações honestas:** `Qwen3.5-9B` em 16-bit usou `BF16.gguf` (sem `F16` nativo no repo Unsloth), penalizando seu prefill na `T4` (`sm_75` sem BF16 nativo); `Gemma-4-12B-it Q8_0` foi `SKIP` porque o filtro de nome selecionou um arquivo auxiliar de `0,433 GiB`; `SenseNova-Loop-9B-GGUF` não foi executado por exigir o fork `OpenSenseNova/llama.cpp`. Em `Q8_0` e `Q4_K_M` em `4K/16K`, `Lumina-2-9B` e `Qwen3.5-9B` empatam fisicamente (mesma arquitetura base), com vantagem clara do `Lumina-2-9B` em qualidade/IPW (`Campanha 019`).
+
+
