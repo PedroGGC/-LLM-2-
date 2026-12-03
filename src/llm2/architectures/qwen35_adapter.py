@@ -232,6 +232,42 @@ def load_qwen35_mtp_tensors(save_dir: str | Path, *, device: str = "cpu") -> dic
     return load_file(str(mtp_file), device=device)
 
 
+def write_hf_mtp_sharded_index(save_dir: str | Path) -> dict[str, Any]:
+    """Create a zero-copy HF `model.safetensors.index.json` uniting `model.safetensors` + `mtp_head.safetensors`
+    and ensure `num_nextn_predict_layers = 1` in `config.json` so `llama.cpp` exports native MTP GGUFs.
+    """
+    from safetensors import safe_open
+
+    out = Path(save_dir)
+    main_file = out / "model.safetensors"
+    mtp_file = out / "mtp_head.safetensors"
+    if not main_file.is_file() or not mtp_file.is_file():
+        raise FileNotFoundError(f"Expected both model.safetensors and mtp_head.safetensors in {out}")
+
+    weight_map: dict[str, str] = {}
+    total_size = 0
+    for fname in ("model.safetensors", "mtp_head.safetensors"):
+        fpath = out / fname
+        total_size += fpath.stat().st_size
+        with safe_open(str(fpath), framework="pt", device="cpu") as f:
+            for k in f.keys():
+                weight_map[k] = fname
+
+    index_obj = {"metadata": {"total_size": total_size}, "weight_map": weight_map}
+    (out / "model.safetensors.index.json").write_text(json.dumps(index_obj, indent=2), encoding="utf-8")
+
+    cfg_path = out / "config.json"
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(cfg.get("text_config"), dict):
+            cfg["text_config"].setdefault("num_nextn_predict_layers", 1)
+        else:
+            cfg.setdefault("num_nextn_predict_layers", 1)
+        cfg_path.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+    return {"total_keys": len(weight_map), "mtp_keys": sum(1 for k in weight_map if k.startswith("mtp.")), "total_size": total_size}
+
+
 def quantize_qwen35_lumina_profile(
     model: nn.Module,
     profile: str = "q4",
