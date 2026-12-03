@@ -219,7 +219,7 @@ def run_phase_darwin_rsi(
         full = text_in + ans + (tokenizer.eos_token or "")
         enc_p = tokenizer(text_in, return_tensors="pt")
         plen = int(enc_p["input_ids"].shape[1])
-        enc_f = tokenizer(full, return_tensors="pt", truncation=True, max_length=1024).to(model.device)
+        enc_f = tokenizer(full, return_tensors="pt", truncation=True, max_length=768).to(model.device)
         labels = enc_f["input_ids"].clone()
         labels[:, :plen] = -100
         logits = model(input_ids=enc_f["input_ids"]).logits
@@ -249,18 +249,28 @@ def main() -> None:
     from safetensors.torch import load_file
     from transformers import AutoModelForImageTextToText, AutoProcessor, AutoTokenizer
 
-    from llm2.architectures.qwen35_adapter import save_qwen35_checkpoint, write_hf_mtp_sharded_index
+    from llm2.architectures.qwen35_adapter import (
+        offload_vision_tower,
+        reload_vision_tower,
+        save_qwen35_checkpoint,
+        write_hf_mtp_sharded_index,
+    )
 
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     t0 = time.time()
 
-    print(f"=== Loading {args.base_repo} in PURE BF16 ===", flush=True)
+    print(f"=== Loading {args.base_repo} in PURE BF16 (L4 22.5GiB + A100 ready) ===", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(args.base_repo, token=token, trust_remote_code=True)
     processor = AutoProcessor.from_pretrained(args.base_repo, token=token, trust_remote_code=True)
     model = AutoModelForImageTextToText.from_pretrained(
         args.base_repo, torch_dtype=torch.bfloat16, device_map="cuda:0", token=token, trust_remote_code=True
     )
     model.gradient_checkpointing_enable()
+
+    # Offload ViT to CPU during text-only OPD + RSI so pure BF16 fits comfortably on Colab L4 (22.5 GiB)
+    vit_handle = offload_vision_tower(model)
+    print(f"[VRAM] Offloaded vision tower to CPU (freed ~{vit_handle.get('freed_mib', 0):.1f} MiB)", flush=True)
 
     # Preserve 15/15 MTP head tensors from v1.0
     mtp_local = hf_hub_download(repo_id=args.base_repo, filename="mtp_head.safetensors", token=token)
@@ -283,8 +293,9 @@ def main() -> None:
     print("\n=== Phase 3B-2: Darwin-RSI Verified Concise Self-Improvement ===", flush=True)
     rsi_stats = run_phase_darwin_rsi(model, tokenizer, num_problems=args.rsi_problems, token=token)
 
-    print("\n=== Phase 3B-4: Merging LoRA & Exporting Native MTP HF Checkpoint ===", flush=True)
+    print("\n=== Phase 3B-4: Merging LoRA, Reloading ViT & Exporting Native MTP HF Checkpoint ===", flush=True)
     merged = model.merge_and_unload()
+    reload_vision_tower(merged, vit_handle, device="cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     merged.config.save_pretrained(str(out_dir))
