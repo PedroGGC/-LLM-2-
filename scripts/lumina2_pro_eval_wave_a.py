@@ -1,0 +1,537 @@
+"""Professional Benchmark Suite — Wave A (Text Core & 2026) on Kaggle 2x T4.
+
+Evaluates Lumina-2-9B-v1.0-Q8_0.gguf via llama-server (-ngl 999 -c 16384 -np 2) on 8 benchmarks:
+  1. MathArena/aime_2026           (30/30 full)
+  2. Idavidrein/gpqa               (gpqa_diamond, 198/198 full)
+  3. google/IFEval                 (541/541 full, official verifier)
+  4. allenai/IFBench_test          (294/294 full, official allenai/IFBench verifier)
+  5. TIGER-Lab/MMLU-Pro            (300 stratified across categories)
+  6. edinburgh-dawg/mmlu-redux     (300 across subjects, error_type=='ok' when present)
+  7. m-a-p/SuperGPQA               (200 stratified across disciplines)
+  8. LocalLLaMA/typed-decisions    (200 test items, exact JSON field + record match)
+
+Saves incremental JSON after every benchmark to /kaggle/working/lumina2_pro_eval_wave_a.json.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+WORK_ROOT = Path("/tmp/lumina_pro_eval_a")
+OUT_REPORT = Path("/kaggle/working/lumina2_pro_eval_wave_a.json")
+GGUF_REPO = os.environ.get("LUMINA_GGUF_REPO", "Lennister/Lumina-2-9B-v1.0-GGUF")
+GGUF_FILE = os.environ.get("LUMINA_GGUF_FILE", "Lumina-2-9B-v1.0-Q8_0.gguf")
+SERVER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+
+QWEN_REF_SCORES: dict[str, dict[str, float | None]] = {
+    "MMLU-Pro": {"Qwen3.5-9B": 82.5, "Qwen3.8-27B": None},
+    "MMLU-Redux": {"Qwen3.5-9B": 91.1, "Qwen3.8-27B": None},
+    "GPQA-Diamond": {"Qwen3.5-9B": 81.7, "Qwen3.8-27B": 89.2},
+    "SuperGPQA": {"Qwen3.5-9B": 58.2, "Qwen3.8-27B": None},
+    "IFEval": {"Qwen3.5-9B": 91.5, "Qwen3.8-27B": None},
+    "IFBench": {"Qwen3.5-9B": 64.5, "Qwen3.8-27B": 79.5},
+    "AIME-2026": {"Qwen3.5-9B": None, "Qwen3.8-27B": None},
+    "typed-decisions": {"Qwen3.5-9B": None, "Qwen3.8-27B": None},
+}
+
+
+def wilson_ci(k: int, n: int, z: float = 1.959963984540054) -> tuple[float, float, float]:
+    if n <= 0:
+        return 0.0, 0.0, 0.0
+    p = k / n
+    denom = 1.0 + (z * z) / n
+    center = (p + (z * z) / (2.0 * n)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) + (z * z) / (4.0 * n)) / n)
+    return round(p * 100.0, 2), round(max(0.0, center - half) * 100.0, 2), round(min(1.0, center + half) * 100.0, 2)
+
+
+def strip_thinking(text: str) -> str:
+    """Remove <think>...</think> reasoning blocks (or unclosed <think>) to grade final response."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    if "<think>" in cleaned.lower():
+        cleaned = re.split(r"<think>", cleaned, flags=re.IGNORECASE)[0]
+    return cleaned.strip()
+
+
+def extract_mcq_letter(text: str, valid_letters: str = "ABCDEFGHIJ") -> str | None:
+    """Extract final multiple-choice letter from model response (supports \\boxed{X}, Answer: X, etc.)."""
+    body = strip_thinking(text)
+    if not body:
+        body = text or ""
+    allowed = f"[{valid_letters}]"
+    patterns = [
+        rf"\\boxed\{{\s*\(?({allowed})\)?\s*\}}",
+        rf"(?:final\s+answer|answer|choice|option)\s*(?:is|:)\s*\*?\*?\(?({allowed})\)?\*?\*?\b",
+        rf"\*\*({allowed})\*\*",
+        rf"^\s*\(?({allowed})\)?[\.\):]?\s*$",
+    ]
+    for pat in patterns:
+        matches = re.findall(pat, body, flags=re.IGNORECASE | re.MULTILINE)
+        if matches:
+            return matches[-1].upper()
+    # Last standalone valid letter near the end of response
+    tail = body[-160:]
+    matches = re.findall(rf"\b({allowed})\b", tail)
+    if matches:
+        return matches[-1].upper()
+    return None
+
+
+def extract_aime_int(text: str) -> int | None:
+    """Extract integer answer (0-999) from AIME response."""
+    body = strip_thinking(text) or text or ""
+    boxed = re.findall(r"\\boxed\{\s*([0-9]{1,4})\s*\}", body)
+    if boxed:
+        return int(boxed[-1])
+    ans = re.findall(r"(?:final\s+answer|answer)\s*(?:is|:)\s*\*?\*?([0-9]{1,4})\*?\*?", body, flags=re.IGNORECASE)
+    if ans:
+        return int(ans[-1])
+    nums = re.findall(r"\b([0-9]{1,3})\b", body[-120:])
+    if nums:
+        return int(nums[-1])
+    return None
+
+
+def grade_typed_decisions(response: str, gold_obj: dict[str, Any]) -> tuple[int, int, bool]:
+    """Grade JSON output against typed-decisions gold dict -> (correct_fields, total_fields, exact_record)."""
+    body = strip_thinking(response) or response or ""
+    m = re.search(r"\{.*\}", body, flags=re.DOTALL)
+    parsed: dict[str, Any] = {}
+    if m:
+        try:
+            obj = json.loads(m.group(0))
+            if isinstance(obj, dict):
+                parsed = obj
+        except Exception:
+            pass
+
+    total = len(gold_obj)
+    correct = 0
+    for k, meta in gold_obj.items():
+        gold_label = str(meta.get("label", "")).strip().lower() if isinstance(meta, dict) else str(meta).strip().lower()
+        pred_val = parsed.get(k)
+        if isinstance(pred_val, bool):
+            pred_str = "true" if pred_val else "false"
+        else:
+            pred_str = str(pred_val).strip().lower() if pred_val is not None else ""
+        if pred_str == gold_label and gold_label != "":
+            correct += 1
+    return correct, total, (total > 0 and correct == total)
+
+
+def format_wave_a_markdown(results: dict[str, Any]) -> str:
+    header = (
+        "| Benchmark | `Lumina-2-9B-v1.0-Q8_0` | IC 95% Wilson | `k / n` | Ref. `Qwen3.5-9B` | Ref. `Qwen3.8-27B` | Protocolo |\n"
+        "|---|---:|---|---:|---:|---:|---|"
+    )
+    lines = [header]
+    for name, info in results.items():
+        ref = QWEN_REF_SCORES.get(name, {})
+        q35 = "—" if ref.get("Qwen3.5-9B") is None else f"{ref['Qwen3.5-9B']:.1f}"
+        q38 = "—" if ref.get("Qwen3.8-27B") is None else f"{ref['Qwen3.8-27B']:.1f}"
+        if info.get("skipped_reason"):
+            lines.append(f"| `{name}` | SKIP | — | 0 / 0 | {q35} | {q38} | {info['skipped_reason'][:60]} |")
+        else:
+            lines.append(
+                f"| `{name}` | **{info['acc_pct']:.2f}%** | `[{info['ci_low']:.1f}, {info['ci_high']:.1f}]` | "
+                f"`{info['k']} / {info['n']}` | {q35} | {q38} | {info.get('protocol', '')} |"
+            )
+    return "\n".join(lines)
+
+
+def _find_cuda_driver_lib() -> str | None:
+    try:
+        out = subprocess.check_output(["ldconfig", "-p"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            if "libcuda.so" in line and "=>" in line:
+                cand = line.split("=>", 1)[1].strip()
+                if Path(cand).exists():
+                    return cand
+    except Exception:
+        pass
+    for root in ("/usr/local/nvidia", "/usr/local/cuda", "/usr/lib", "/usr/lib64"):
+        p = Path(root)
+        if not p.exists():
+            continue
+        for match in p.rglob("libcuda.so*"):
+            if match.is_file() or match.is_symlink():
+                return str(match)
+    return None
+
+
+def build_llama_server(llama_dir: Path) -> Path:
+    if not llama_dir.exists():
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(llama_dir)], check=True)
+    server_bin = llama_dir / "build" / "bin" / "llama-server"
+    if not server_bin.is_file():
+        driver_lib = _find_cuda_driver_lib()
+        stub_dir = WORK_ROOT / "cuda_stub"
+        stub_dir.mkdir(parents=True, exist_ok=True)
+        cmake_cmd = [
+            "cmake",
+            "-B",
+            "build",
+            "-DGGML_CUDA=ON",
+            "-DCMAKE_CUDA_ARCHITECTURES=75",
+            "-DGGML_CUDA_FA_ALL_QUANTS=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DLLAMA_BUILD_SERVER=ON",
+            "-DLLAMA_OPENSSL=OFF",
+            "-DLLAMA_CURL=OFF",
+        ]
+        if driver_lib:
+            link_path = stub_dir / "libcuda.so"
+            if not link_path.exists():
+                link_path.symlink_to(driver_lib)
+            cmake_cmd.extend(
+                [
+                    f"-DCUDA_cuda_driver_LIBRARY={link_path}",
+                    f"-DCMAKE_LIBRARY_PATH={stub_dir}",
+                    f"-DCMAKE_EXE_LINKER_FLAGS=-L{stub_dir} -Wl,-rpath,{Path(driver_lib).parent}",
+                    f"-DCMAKE_SHARED_LINKER_FLAGS=-L{stub_dir} -Wl,-rpath,{Path(driver_lib).parent}",
+                ]
+            )
+        subprocess.run(cmake_cmd, cwd=str(llama_dir), check=True)
+        subprocess.run(
+            ["cmake", "--build", "build", "--config", "Release", "--target", "llama-server", "-j", "2"],
+            cwd=str(llama_dir),
+            check=True,
+        )
+    return server_bin
+
+
+def query_server(prompt: str, max_tokens: int = 2048, temperature: float = 0.0, system: str | None = None) -> str:
+    messages: list[dict[str, str]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    payload = json.dumps(
+        {
+            "model": "lumina-2-9b",
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "top_p": 0.95,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(SERVER_URL, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    msg = data["choices"][0]["message"]
+    content = msg.get("content") or ""
+    reasoning = msg.get("reasoning_content") or ""
+    if content.strip():
+        return content
+    return reasoning
+
+
+def run_parallel(items: list[Any], fn: Any, workers: int = 2) -> list[Any]:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        return list(ex.map(fn, items))
+
+
+def save_report(report: dict[str, Any]) -> None:
+    OUT_REPORT.parent.mkdir(parents=True, exist_ok=True)
+    tmp = OUT_REPORT.with_suffix(".tmp")
+    tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(OUT_REPORT)
+
+
+def stratified_sample(rows: list[dict[str, Any]], key: str, limit: int, seed: int = 42) -> list[dict[str, Any]]:
+    if len(rows) <= limit:
+        return rows
+    rng = random.Random(seed)
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for r in rows:
+        buckets.setdefault(str(r.get(key, "default")), []).append(r)
+    for b in buckets.values():
+        rng.shuffle(b)
+    selected: list[dict[str, Any]] = []
+    keys = sorted(buckets.keys())
+    idx = 0
+    while len(selected) < limit:
+        added = False
+        for k in keys:
+            if idx < len(buckets[k]):
+                selected.append(buckets[k][idx])
+                added = True
+                if len(selected) >= limit:
+                    break
+        if not added:
+            break
+        idx += 1
+    return selected
+
+
+def main() -> None:
+    WORK_ROOT.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-q", "huggingface_hub>=0.30.0", "datasets>=3.0.0", "nltk", "langdetect", "immutabledict", "absl-py"],
+        check=True,
+    )
+    import nltk
+
+    nltk.download("punkt", quiet=True)
+    nltk.download("punkt_tab", quiet=True)
+
+    from datasets import get_dataset_config_names, load_dataset
+    from huggingface_hub import hf_hub_download
+
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if not token:
+        from kaggle_secrets import UserSecretsClient  # type: ignore
+
+        token = UserSecretsClient().get_secret("HF_TOKEN")
+
+    # Clone official allenai/IFBench verifier (also supports standard IFEval instructions)
+    ifbench_dir = WORK_ROOT / "IFBench"
+    if not ifbench_dir.exists():
+        subprocess.run(["git", "clone", "--depth", "1", "https://github.com/allenai/IFBench.git", str(ifbench_dir)], check=True)
+    sys.path.insert(0, str(ifbench_dir))
+
+    llama_dir = WORK_ROOT / "llama.cpp"
+    server_bin = build_llama_server(llama_dir)
+
+    print(f"\n=== Downloading {GGUF_REPO}/{GGUF_FILE} ===", flush=True)
+    gguf_path = hf_hub_download(repo_id=GGUF_REPO, filename=GGUF_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
+
+    server_cmd = [
+        str(server_bin),
+        "-m",
+        gguf_path,
+        "-ngl",
+        "999",
+        "-c",
+        "16384",
+        "-np",
+        "2",
+        "--port",
+        "8080",
+        "--host",
+        "127.0.0.1",
+    ]
+    print(f"=== Starting llama-server: {' '.join(server_cmd)} ===", flush=True)
+    server_log = open(WORK_ROOT / "llama_server.log", "w", encoding="utf-8")
+    server_proc = subprocess.Popen(server_cmd, stdout=server_log, stderr=subprocess.STDOUT)
+
+    # Wait for server health
+    ready = False
+    for _ in range(120):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as r:
+                if r.status == 200:
+                    ready = True
+                    break
+        except Exception:
+            time.sleep(2)
+    if not ready:
+        server_proc.terminate()
+        raise RuntimeError("llama-server failed to become healthy within 240s")
+    print("[Server OK] llama-server is healthy on :8080", flush=True)
+
+    report: dict[str, Any] = {
+        "model": f"{GGUF_REPO}/{GGUF_FILE}",
+        "hardware": "Kaggle 2x Tesla T4 (Q8_0, llama-server -np 2 -c 16384)",
+        "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "benchmarks": {},
+    }
+    save_report(report)
+
+    try:
+        # 1. MathArena/aime_2026 (30/30 full)
+        print("\n=== [1/8] MathArena/aime_2026 (30/30) ===", flush=True)
+        t0 = time.time()
+        ds_aime = list(load_dataset("MathArena/aime_2026", split="train", token=token))
+        def _eval_aime(row: dict[str, Any]) -> bool:
+            prompt = f"Solve the following math competition problem step by step. Put your final integer answer (0-999) inside \\boxed{{}}.\n\n{row['problem']}"
+            out = query_server(prompt, max_tokens=6144, temperature=0.0)
+            pred = extract_aime_int(out)
+            return pred is not None and pred == int(row["answer"])
+        aime_res = run_parallel(ds_aime, _eval_aime, workers=2)
+        k, n = sum(aime_res), len(aime_res)
+        acc, lo, hi = wilson_ci(k, n)
+        report["benchmarks"]["AIME-2026"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 30/30, max_tok=6144"}
+        save_report(report)
+        print(f"  -> AIME-2026: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+
+        # 2. Idavidrein/gpqa (gpqa_diamond, 198/198 full)
+        print("\n=== [2/8] Idavidrein/gpqa (gpqa_diamond, 198/198) ===", flush=True)
+        t0 = time.time()
+        ds_gpqa = list(load_dataset("Idavidrein/gpqa", "gpqa_diamond", split="train", token=token))
+        rng = random.Random(42)
+        gpqa_items = []
+        for row in ds_gpqa:
+            opts = [row["Correct Answer"], row["Incorrect Answer 1"], row["Incorrect Answer 2"], row["Incorrect Answer 3"]]
+            order = list(range(4))
+            rng.shuffle(order)
+            gold_letter = "ABCD"[order.index(0)]
+            rendered = "\n".join(f"{'ABCD'[i]}. {opts[idx]}" for i, idx in enumerate(order))
+            gpqa_items.append((row["Question"], rendered, gold_letter))
+        def _eval_gpqa(item: tuple[str, str, str]) -> bool:
+            q, rendered, gold = item
+            prompt = f"Answer the following scientific multiple-choice question. Reason carefully and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{q}\n\nOptions:\n{rendered}"
+            out = query_server(prompt, max_tokens=4096, temperature=0.0)
+            return extract_mcq_letter(out, "ABCD") == gold
+        gpqa_res = run_parallel(gpqa_items, _eval_gpqa, workers=2)
+        k, n = sum(gpqa_res), len(gpqa_res)
+        acc, lo, hi = wilson_ci(k, n)
+        report["benchmarks"]["GPQA-Diamond"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 198/198, max_tok=4096"}
+        save_report(report)
+        print(f"  -> GPQA-Diamond: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+
+        # 3. LocalLLaMA/typed-decisions (200 test items)
+        print("\n=== [3/8] LocalLLaMA/typed-decisions (200 test) ===", flush=True)
+        t0 = time.time()
+        ds_td = stratified_sample(list(load_dataset("LocalLLaMA/typed-decisions", "all", split="test", token=token)), "workflow", 200, seed=42)
+        def _eval_td(row: dict[str, Any]) -> tuple[int, int, bool]:
+            gold_obj = json.loads(row["gold"]) if isinstance(row["gold"], str) else row["gold"]
+            prompt = (
+                "Given the following state and decision questions, respond with ONLY a valid JSON object "
+                "mapping each question key to its chosen label string.\n\n"
+                f"State:\n{row['state']}\n\nQuestions:\n{row['questions']}"
+            )
+            out = query_server(prompt, max_tokens=1024, temperature=0.0)
+            return grade_typed_decisions(out, gold_obj)
+        td_res = run_parallel(ds_td, _eval_td, workers=2)
+        tot_f = sum(x[1] for x in td_res)
+        cor_f = sum(x[0] for x in td_res)
+        exact_rec = sum(1 for x in td_res if x[2])
+        acc, lo, hi = wilson_ci(cor_f, tot_f)
+        rec_acc, _, _ = wilson_ci(exact_rec, len(td_res))
+        report["benchmarks"]["typed-decisions"] = {"k": cor_f, "n": tot_f, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "exact_record_pct": rec_acc, "elapsed_s": round(time.time() - t0, 1), "protocol": "200 test items, field accuracy"}
+        save_report(report)
+        print(f"  -> typed-decisions: field {cor_f}/{tot_f} = {acc}% | exact record {rec_acc}% ({time.time()-t0:.1f}s)", flush=True)
+
+        # 4. google/IFEval (541/541 full) + 5. allenai/IFBench_test (294/294 full) using official verifier
+        import evaluation_lib as if_eval_lib  # type: ignore
+
+        for bname, repo_id, split_name in [
+            ("IFEval", "google/IFEval", "train"),
+            ("IFBench", "allenai/IFBench_test", "train"),
+        ]:
+            print(f"\n=== Evaluating {bname} ({repo_id}) ===", flush=True)
+            t0 = time.time()
+            ds_if = list(load_dataset(repo_id, split=split_name, token=token))
+            def _gen_if(row: dict[str, Any]) -> tuple[dict[str, Any], str]:
+                out = query_server(row["prompt"], max_tokens=2048, temperature=0.0)
+                return row, strip_thinking(out)
+            gen_pairs = run_parallel(ds_if, _gen_if, workers=2)
+            strict_pass = 0
+            loose_pass = 0
+            evaluated = 0
+            for row, resp_text in gen_pairs:
+                try:
+                    inp = if_eval_lib.InputExample(
+                        key=int(row["key"]),
+                        instruction_id_list=row["instruction_id_list"],
+                        prompt=row["prompt"],
+                        kwargs=row["kwargs"],
+                    )
+                    p2r = {row["prompt"]: resp_text}
+                    o_strict = if_eval_lib.test_instruction_following_strict(inp, p2r)
+                    o_loose = if_eval_lib.test_instruction_following_loose(inp, p2r)
+                    if o_strict.follow_all_instructions:
+                        strict_pass += 1
+                    if o_loose.follow_all_instructions:
+                        loose_pass += 1
+                    evaluated += 1
+                except Exception:
+                    pass
+            acc, lo, hi = wilson_ci(strict_pass, evaluated)
+            loose_pct, _, _ = wilson_ci(loose_pass, evaluated)
+            report["benchmarks"][bname] = {
+                "k": strict_pass,
+                "n": evaluated,
+                "acc_pct": acc,
+                "loose_pct": loose_pct,
+                "ci_low": lo,
+                "ci_high": hi,
+                "elapsed_s": round(time.time() - t0, 1),
+                "protocol": f"official verifier prompt-strict ({evaluated}/{len(ds_if)})",
+            }
+            save_report(report)
+            print(f"  -> {bname}: strict {strict_pass}/{evaluated} = {acc}% | loose = {loose_pct}% ({time.time()-t0:.1f}s)", flush=True)
+
+        # 6. TIGER-Lab/MMLU-Pro (300 stratified across categories)
+        print("\n=== [6/8] TIGER-Lab/MMLU-Pro (300 stratified) ===", flush=True)
+        t0 = time.time()
+        ds_mpro = stratified_sample(list(load_dataset("TIGER-Lab/MMLU-Pro", split="test", token=token)), "category", 300, seed=42)
+        def _eval_mpro(row: dict[str, Any]) -> bool:
+            letters = "ABCDEFGHIJ"[: len(row["options"])]
+            rendered = "\n".join(f"{letters[i]}. {opt}" for i, opt in enumerate(row["options"]))
+            prompt = f"Answer the following multiple-choice question. Reason concisely and put ONLY the final letter inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
+            out = query_server(prompt, max_tokens=2048, temperature=0.0)
+            return extract_mcq_letter(out, letters) == str(row["answer"]).strip().upper()
+        mpro_res = run_parallel(ds_mpro, _eval_mpro, workers=2)
+        k, n = sum(mpro_res), len(mpro_res)
+        acc, lo, hi = wilson_ci(k, n)
+        report["benchmarks"]["MMLU-Pro"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "300 stratified, max_tok=2048"}
+        save_report(report)
+        print(f"  -> MMLU-Pro: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+
+        # 7. edinburgh-dawg/mmlu-redux (300 across subjects)
+        print("\n=== [7/8] edinburgh-dawg/mmlu-redux (300 across subjects) ===", flush=True)
+        t0 = time.time()
+        configs = get_dataset_config_names("edinburgh-dawg/mmlu-redux", token=token)
+        redux_rows: list[dict[str, Any]] = []
+        per_cfg = max(1, math.ceil(320 / max(1, len(configs))))
+        for cfg in configs:
+            sub = list(load_dataset("edinburgh-dawg/mmlu-redux", cfg, split="test", token=token))
+            clean = [r for r in sub if str(r.get("error_type", "ok")).lower() == "ok"]
+            for r in clean[:per_cfg]:
+                r["_subject"] = cfg
+                redux_rows.append(r)
+        ds_redux = stratified_sample(redux_rows, "_subject", 300, seed=42)
+        def _eval_redux(row: dict[str, Any]) -> bool:
+            rendered = "\n".join(f"{'ABCD'[i]}. {opt}" for i, opt in enumerate(row["choices"]))
+            gold = "ABCD"[int(row["answer"])]
+            prompt = f"Answer the following multiple-choice question. Reason concisely and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
+            out = query_server(prompt, max_tokens=1536, temperature=0.0)
+            return extract_mcq_letter(out, "ABCD") == gold
+        redux_res = run_parallel(ds_redux, _eval_redux, workers=2)
+        k, n = sum(redux_res), len(redux_res)
+        acc, lo, hi = wilson_ci(k, n)
+        report["benchmarks"]["MMLU-Redux"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "300 stratified clean, max_tok=1536"}
+        save_report(report)
+        print(f"  -> MMLU-Redux: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+
+        # 8. m-a-p/SuperGPQA (200 stratified across disciplines)
+        print("\n=== [8/8] m-a-p/SuperGPQA (200 stratified) ===", flush=True)
+        t0 = time.time()
+        ds_sgpqa = stratified_sample(list(load_dataset("m-a-p/SuperGPQA", split="train", token=token)), "discipline", 200, seed=42)
+        def _eval_sgpqa(row: dict[str, Any]) -> bool:
+            letters = "ABCDEFGHIJ"[: len(row["options"])]
+            rendered = "\n".join(f"{letters[i]}. {opt}" for i, opt in enumerate(row["options"]))
+            prompt = f"Answer the following graduate-level multiple-choice question. Reason carefully and put ONLY the final letter inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
+            out = query_server(prompt, max_tokens=3072, temperature=0.0)
+            return extract_mcq_letter(out, letters) == str(row["answer_letter"]).strip().upper()
+        sgpqa_res = run_parallel(ds_sgpqa, _eval_sgpqa, workers=2)
+        k, n = sum(sgpqa_res), len(sgpqa_res)
+        acc, lo, hi = wilson_ci(k, n)
+        report["benchmarks"]["SuperGPQA"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "200 stratified, max_tok=3072"}
+        save_report(report)
+        print(f"  -> SuperGPQA: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+
+        print("\n=== WAVE A PROFESSIONAL BENCHMARK SUMMARY ===")
+        print(format_wave_a_markdown(report["benchmarks"]))
+    finally:
+        server_proc.terminate()
+        server_log.close()
+
+
+if __name__ == "__main__":
+    main()
