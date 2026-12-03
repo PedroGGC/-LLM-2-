@@ -49,24 +49,40 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
     subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=True)
 
 
+def _find_cuda_driver_lib() -> str | None:
+    candidates = [
+        "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
+        "/usr/lib/x86_64-linux-gnu/libcuda.so",
+        "/usr/local/cuda/lib64/stubs/libcuda.so",
+        "/usr/local/cuda/targets/x86_64-linux/lib/stubs/libcuda.so",
+    ]
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    return None
+
+
 def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path]:
     if not llama_dir.exists():
         run_cmd(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(llama_dir)])
     bench_bin = llama_dir / "build" / "bin" / "llama-bench"
     quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
     if not bench_bin.is_file() or not quant_bin.is_file():
-        run_cmd(
-            [
-                "cmake",
-                "-B",
-                "build",
-                "-DGGML_CUDA=ON",
-                "-DCMAKE_CUDA_ARCHITECTURES=75",
-                "-DLLAMA_BUILD_TESTS=OFF",
-                "-DLLAMA_BUILD_EXAMPLES=OFF",
-            ],
-            cwd=llama_dir,
-        )
+        cmake_cmd = [
+            "cmake",
+            "-B",
+            "build",
+            "-DGGML_CUDA=ON",
+            "-DCMAKE_CUDA_ARCHITECTURES=75",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DCMAKE_LIBRARY_PATH=/usr/local/cuda/lib64/stubs;/usr/lib/x86_64-linux-gnu",
+        ]
+        driver_lib = _find_cuda_driver_lib()
+        if driver_lib:
+            cmake_cmd.append(f"-DCUDA_cuda_driver_LIBRARY={driver_lib}")
+            print(f"[CMake] Using CUDA driver library: {driver_lib}", flush=True)
+        run_cmd(cmake_cmd, cwd=llama_dir)
         run_cmd(
             ["cmake", "--build", "build", "--config", "Release", "--target", "llama-bench", "llama-quantize", "-j"],
             cwd=llama_dir,
