@@ -50,15 +50,24 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
 
 
 def _find_cuda_driver_lib() -> str | None:
-    candidates = [
-        "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
-        "/usr/lib/x86_64-linux-gnu/libcuda.so",
-        "/usr/local/cuda/lib64/stubs/libcuda.so",
-        "/usr/local/cuda/targets/x86_64-linux/lib/stubs/libcuda.so",
-    ]
-    for path in candidates:
-        if Path(path).exists():
-            return path
+    # 1. Ask ldconfig first (works on Kaggle /usr/local/nvidia/lib64, Ubuntu, RHEL, etc.)
+    try:
+        out = subprocess.check_output(["ldconfig", "-p"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            if "libcuda.so" in line and "=>" in line:
+                cand = line.split("=>", 1)[1].strip()
+                if Path(cand).exists():
+                    return cand
+    except Exception:
+        pass
+    # 2. Fallback filesystem scan in standard CUDA/NVIDIA directories
+    for root in ("/usr/local/nvidia", "/usr/local/cuda", "/usr/lib", "/usr/lib64"):
+        p = Path(root)
+        if not p.exists():
+            continue
+        for match in p.rglob("libcuda.so*"):
+            if match.is_file() or match.is_symlink():
+                return str(match)
     return None
 
 
@@ -68,6 +77,9 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path]:
     bench_bin = llama_dir / "build" / "bin" / "llama-bench"
     quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
     if not bench_bin.is_file() or not quant_bin.is_file():
+        driver_lib = _find_cuda_driver_lib()
+        stub_dir = WORK_ROOT / "cuda_stub"
+        stub_dir.mkdir(parents=True, exist_ok=True)
         cmake_cmd = [
             "cmake",
             "-B",
@@ -76,12 +88,22 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path]:
             "-DCMAKE_CUDA_ARCHITECTURES=75",
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
-            "-DCMAKE_LIBRARY_PATH=/usr/local/cuda/lib64/stubs;/usr/lib/x86_64-linux-gnu",
         ]
-        driver_lib = _find_cuda_driver_lib()
         if driver_lib:
-            cmake_cmd.append(f"-DCUDA_cuda_driver_LIBRARY={driver_lib}")
-            print(f"[CMake] Using CUDA driver library: {driver_lib}", flush=True)
+            link_path = stub_dir / "libcuda.so"
+            if not link_path.exists():
+                link_path.symlink_to(driver_lib)
+            cmake_cmd.extend(
+                [
+                    f"-DCUDA_cuda_driver_LIBRARY={link_path}",
+                    f"-DCMAKE_LIBRARY_PATH={stub_dir}",
+                    f"-DCMAKE_EXE_LINKER_FLAGS=-L{stub_dir} -Wl,-rpath,{Path(driver_lib).parent}",
+                    f"-DCMAKE_SHARED_LINKER_FLAGS=-L{stub_dir} -Wl,-rpath,{Path(driver_lib).parent}",
+                ]
+            )
+            print(f"[CMake] Using CUDA driver library: {driver_lib} (symlink {link_path})", flush=True)
+        else:
+            print("[CMake] Warning: libcuda.so not found via ldconfig or /usr scan!", flush=True)
         run_cmd(cmake_cmd, cwd=llama_dir)
         run_cmd(
             ["cmake", "--build", "build", "--config", "Release", "--target", "llama-bench", "llama-quantize", "-j"],
