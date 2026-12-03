@@ -86,8 +86,12 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path]:
             "build",
             "-DGGML_CUDA=ON",
             "-DCMAKE_CUDA_ARCHITECTURES=75",
+            "-DGGML_CUDA_FA_ALL_QUANTS=OFF",
             "-DLLAMA_BUILD_TESTS=OFF",
             "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DLLAMA_BUILD_SERVER=OFF",
+            "-DLLAMA_OPENSSL=OFF",
+            "-DLLAMA_CURL=OFF",
         ]
         if driver_lib:
             link_path = stub_dir / "libcuda.so"
@@ -105,8 +109,9 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path]:
         else:
             print("[CMake] Warning: libcuda.so not found via ldconfig or /usr scan!", flush=True)
         run_cmd(cmake_cmd, cwd=llama_dir)
+        # IMPORTANT: never pass bare `-j` (unlimited parallel nvcc/cc1plus OOMs Kaggle 30GB RAM)
         run_cmd(
-            ["cmake", "--build", "build", "--config", "Release", "--target", "llama-bench", "llama-quantize", "-j"],
+            ["cmake", "--build", "build", "--config", "Release", "--target", "llama-bench", "llama-quantize", "-j", "2"],
             cwd=llama_dir,
         )
     return bench_bin, quant_bin
