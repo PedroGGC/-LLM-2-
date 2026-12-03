@@ -269,8 +269,8 @@ def main() -> None:
     model.gradient_checkpointing_enable()
 
     # Offload ViT to CPU during text-only OPD + RSI so pure BF16 fits comfortably on Colab L4 (22.5 GiB)
-    vit_handle = offload_vision_tower(model)
-    print(f"[VRAM] Offloaded vision tower to CPU (freed ~{vit_handle.get('freed_mib', 0):.1f} MiB)", flush=True)
+    freed_bytes = offload_vision_tower(model)
+    print(f"[VRAM] Offloaded vision tower to CPU (freed ~{freed_bytes / (1024**2):.1f} MiB)", flush=True)
 
     # Preserve 15/15 MTP head tensors from v1.0
     mtp_local = hf_hub_download(repo_id=args.base_repo, filename="mtp_head.safetensors", token=token)
@@ -295,7 +295,7 @@ def main() -> None:
 
     print("\n=== Phase 3B-4: Merging LoRA, Reloading ViT & Exporting Native MTP HF Checkpoint ===", flush=True)
     merged = model.merge_and_unload()
-    reload_vision_tower(merged, vit_handle, device="cpu")
+    reload_vision_tower(merged, device="cpu")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     merged.config.save_pretrained(str(out_dir))
