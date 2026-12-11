@@ -164,11 +164,12 @@ def main() -> None:
     parser.add_argument("--teacher-id", default="ajgazin/Swift-1.5-Qwen3.8-27B-Uncensored-MTP")
     parser.add_argument("--out-dir", default="/tmp/lumina2_wave3b_cache")
     parser.add_argument("--hf-cache-repo", default="Lennister/lumina2-wave3b-cache")
-    parser.add_argument("--per-dataset", type=int, default=140)
-    parser.add_argument("--max-samples", type=int, default=1000)
+    parser.add_argument("--per-dataset", type=int, default=80)
+    parser.add_argument("--max-samples", type=int, default=600)
+    parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--topk", type=int, default=128)
-    parser.add_argument("--max-new-tokens", type=int, default=384)
-    parser.add_argument("--shard-size", type=int, default=50)
+    parser.add_argument("--max-new-tokens", type=int, default=256)
+    parser.add_argument("--shard-size", type=int, default=40)
     parser.add_argument("--load-4bit", action="store_true")
     args = parser.parse_args()
 
@@ -207,47 +208,81 @@ def main() -> None:
     # Detach & offload vision tower cleanly so `model.device` stays on CUDA
     offload_vision_tower(model)
     input_device = model.get_input_embeddings().weight.device
+    tokenizer.padding_side = "left"
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token_id = tokenizer.eos_token_id
 
     shard_records: list[dict[str, Any]] = []
     shard_idx = 0
+    total_saved = 0
     t0 = time.time()
+    bsz = max(1, int(args.batch_size))
 
     with torch.inference_mode():
-        for i, item in enumerate(prompts):
-            msgs = [{"role": "user", "content": item["prompt"]}]
-            try:
-                text_in = tokenizer.apply_chat_template(
-                    msgs, tokenize=False, add_generation_prompt=True, enable_thinking=item["enable_thinking"]
-                )
-            except TypeError:
-                text_in = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        for b_start in range(0, len(prompts), bsz):
+            batch_items = prompts[b_start : b_start + bsz]
+            bt0 = time.time()
+            texts_in: list[str] = []
+            for item in batch_items:
+                msgs = [{"role": "user", "content": item["prompt"]}]
+                try:
+                    t_in = tokenizer.apply_chat_template(
+                        msgs, tokenize=False, add_generation_prompt=True, enable_thinking=item["enable_thinking"]
+                    )
+                except TypeError:
+                    t_in = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+                texts_in.append(t_in)
 
-            enc = tokenizer(text_in, return_tensors="pt", truncation=True, max_length=768).to(input_device)
-            prompt_len = int(enc["input_ids"].shape[1])
+            enc = tokenizer(
+                texts_in, return_tensors="pt", padding=True, truncation=True, max_length=512
+            ).to(input_device)
+            padded_prompt_len = int(enc["input_ids"].shape[1])
 
             gen_ids = model.generate(
                 **enc,
                 max_new_tokens=args.max_new_tokens,
                 do_sample=False,
-                pad_token_id=tokenizer.eos_token_id,
+                pad_token_id=tokenizer.pad_token_id,
             )
-            if gen_ids.shape[1] <= prompt_len + 4:
-                continue
 
-            # Single teacher forward over prompt + completion to capture exact top-K logprobs
-            logits = model(input_ids=gen_ids).logits[0, prompt_len - 1 : -1, :].float()
-            log_probs = torch.log_softmax(logits, dim=-1)
-            top_vals, top_idx = torch.topk(log_probs, k=args.topk, dim=-1)
+            # Extract top-K logprobs per item (unpadded) to keep shard compact & exact
+            pad_id = int(tokenizer.pad_token_id)
+            eos_id = int(tokenizer.eos_token_id) if tokenizer.eos_token_id is not None else pad_id
+            for j, item in enumerate(batch_items):
+                prompt_toks = enc["input_ids"][j][enc["attention_mask"][j].bool()]
+                comp_raw = gen_ids[j, padded_prompt_len:]
+                # Trim trailing pad/eos after first eos
+                eos_pos = (comp_raw == eos_id).nonzero(as_tuple=False)
+                if len(eos_pos) > 0:
+                    comp_toks = comp_raw[: int(eos_pos[0].item()) + 1]
+                else:
+                    comp_toks = comp_raw[comp_raw != pad_id]
+                if len(comp_toks) < 4:
+                    continue
+                full_ids = torch.cat([prompt_toks, comp_toks], dim=0).unsqueeze(0)
+                plen = int(prompt_toks.shape[0])
+                logits = model(input_ids=full_ids).logits[0, plen - 1 : -1, :].float()
+                log_probs = torch.log_softmax(logits, dim=-1)
+                top_vals, top_idx = torch.topk(log_probs, k=args.topk, dim=-1)
 
-            shard_records.append(
-                {
-                    "input_ids": gen_ids[0].to(torch.int32).cpu(),
-                    "prompt_len": prompt_len,
-                    "top_indices": top_idx.to(torch.int32).cpu(),
-                    "top_logprobs": top_vals.to(torch.float16).cpu(),
-                    "domain": item["domain"],
-                    "enable_thinking": item["enable_thinking"],
-                }
+                shard_records.append(
+                    {
+                        "input_ids": full_ids[0].to(torch.int32).cpu(),
+                        "prompt_len": plen,
+                        "top_indices": top_idx.to(torch.int32).cpu(),
+                        "top_logprobs": top_vals.to(torch.float16).cpu(),
+                        "domain": item["domain"],
+                        "enable_thinking": item["enable_thinking"],
+                    }
+                )
+                total_saved += 1
+
+            done_n = min(b_start + len(batch_items), len(prompts))
+            dt = time.time() - bt0
+            eta_min = ((len(prompts) - done_n) / max(1, done_n)) * (time.time() - t0) / 60.0
+            print(
+                f"  [NB1 Live] {done_n}/{len(prompts)} prompts | batch={len(batch_items)} in {dt:.1f}s | saved={total_saved} | ETA ~{eta_min:.1f} min",
+                flush=True,
             )
 
             if len(shard_records) >= args.shard_size:
@@ -261,7 +296,7 @@ def main() -> None:
                         repo_type="dataset",
                     )
                     shard_path.unlink(missing_ok=True)
-                print(f"  [Shard {shard_idx}] saved+synced {len(shard_records)} items ({i+1}/{len(prompts)}, {time.time()-t0:.1f}s)", flush=True)
+                print(f"  [Shard {shard_idx}] uploaded {len(shard_records)} items to {args.hf_cache_repo} ({time.time()-t0:.1f}s)", flush=True)
                 shard_records = []
                 shard_idx += 1
 
