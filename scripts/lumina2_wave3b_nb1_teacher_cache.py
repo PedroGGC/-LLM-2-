@@ -84,17 +84,25 @@ def extract_pixmo_docs_sample(row: dict[str, Any]) -> tuple[Any, str, str] | Non
 
 
 def extract_generic_prompt(row: dict[str, Any]) -> str | None:
-    for k in ("prompt", "question", "problem", "instruction", "input", "content"):
+    for k in ("prompt", "question", "problem", "instruction", "input", "content", "messages", "conversations"):
         val = row.get(k)
         if isinstance(val, str) and len(val.strip()) >= 15:
-            return val.strip()[:2000]
-    msgs = row.get("messages") or row.get("conversations")
-    if isinstance(msgs, list):
-        for m in msgs:
-            if isinstance(m, dict) and str(m.get("role", m.get("from", ""))).lower() in ("user", "human"):
-                val = str(m.get("content", m.get("value", ""))).strip()
-                if len(val) >= 15:
-                    return val[:2000]
+            s = val.strip()
+            if s.startswith("[{"):
+                try:
+                    val = json.loads(s)
+                except Exception:
+                    return s[:2000]
+            else:
+                return s[:2000]
+        if isinstance(val, list):
+            for m in val:
+                if isinstance(m, dict) and str(m.get("role", m.get("from", ""))).lower() in ("user", "human"):
+                    c = str(m.get("content", m.get("value", ""))).strip()
+                    if len(c) >= 15:
+                        return c[:2000]
+                elif isinstance(m, str) and len(m.strip()) >= 15:
+                    return m.strip()[:2000]
     return None
 
 
