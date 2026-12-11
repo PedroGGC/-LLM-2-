@@ -202,11 +202,11 @@ def main() -> None:
     model = AutoModelForImageTextToText.from_pretrained(args.teacher_id, **load_kwargs)
     model.eval()
 
-    # Offload vision tower during text-only OPD extraction to maximize VRAM headroom on A100-40GB
-    if hasattr(model, "model") and hasattr(model.model, "visual"):
-        model.model.visual.to("cpu")
-        gc.collect()
-        torch.cuda.empty_cache()
+    from llm2.architectures.qwen35_adapter import offload_vision_tower
+
+    # Detach & offload vision tower cleanly so `model.device` stays on CUDA
+    offload_vision_tower(model)
+    input_device = model.get_input_embeddings().weight.device
 
     shard_records: list[dict[str, Any]] = []
     shard_idx = 0
@@ -222,7 +222,7 @@ def main() -> None:
             except TypeError:
                 text_in = tokenizer.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
 
-            enc = tokenizer(text_in, return_tensors="pt", truncation=True, max_length=768).to(model.device)
+            enc = tokenizer(text_in, return_tensors="pt", truncation=True, max_length=768).to(input_device)
             prompt_len = int(enc["input_ids"].shape[1])
 
             gen_ids = model.generate(
