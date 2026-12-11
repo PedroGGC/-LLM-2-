@@ -237,14 +237,15 @@ def run_phase_darwin_rsi(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Onda 3b NB2: Lumina-2-9B v2.0 Pure BF16 OPD + Darwin-RSI + MTP Export")
     parser.add_argument("--base-repo", default="Lennister/Lumina-2-9B-v1.0")
-    parser.add_argument("--cache-dir", default="/content/drive/MyDrive/lumina2_wave3b_cache")
-    parser.add_argument("--out-dir", default="/content/lumina_2_9b_v2_final")
+    parser.add_argument("--cache-dir", default="/tmp/lumina2_wave3b_cache")
+    parser.add_argument("--hf-cache-repo", default="Lennister/lumina2-wave3b-cache")
+    parser.add_argument("--out-dir", default="/tmp/lumina_2_9b_v2_final")
     parser.add_argument("--push-repo", default="Lennister/Lumina-2-9B-v2.0")
-    parser.add_argument("--opd-steps", type=int, default=250)
-    parser.add_argument("--rsi-problems", type=int, default=80)
+    parser.add_argument("--opd-steps", type=int, default=400)
+    parser.add_argument("--rsi-problems", type=int, default=120)
     args = parser.parse_args()
 
-    from huggingface_hub import HfApi, hf_hub_download
+    from huggingface_hub import HfApi, hf_hub_download, snapshot_download
     from peft import LoraConfig, get_peft_model
     from safetensors.torch import load_file
     from transformers import AutoModelForImageTextToText, AutoProcessor, AutoTokenizer
@@ -259,6 +260,11 @@ def main() -> None:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     t0 = time.time()
+
+    cache_dir = Path(args.cache_dir)
+    if args.hf_cache_repo and not list(cache_dir.glob("opd_shard_*.pt")):
+        print(f"=== Downloading top-128 cache from HF dataset {args.hf_cache_repo} ===", flush=True)
+        snapshot_download(repo_id=args.hf_cache_repo, repo_type="dataset", local_dir=str(cache_dir), token=token)
 
     print(f"=== Loading {args.base_repo} in PURE BF16 (L4 22.5GiB + A100 ready) ===", flush=True)
     tokenizer = AutoTokenizer.from_pretrained(args.base_repo, token=token, trust_remote_code=True)

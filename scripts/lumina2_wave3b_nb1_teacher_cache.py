@@ -154,20 +154,25 @@ def select_teacher_precision(force_4bit: bool = False) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Onda 3b NB1: Swift-1.5-27B Offline Top-128 Teacher Cache")
     parser.add_argument("--teacher-id", default="ajgazin/Swift-1.5-Qwen3.8-27B-Uncensored-MTP")
-    parser.add_argument("--out-dir", default="/content/drive/MyDrive/lumina2_wave3b_cache")
-    parser.add_argument("--per-dataset", type=int, default=120)
-    parser.add_argument("--max-samples", type=int, default=600)
+    parser.add_argument("--out-dir", default="/tmp/lumina2_wave3b_cache")
+    parser.add_argument("--hf-cache-repo", default="Lennister/lumina2-wave3b-cache")
+    parser.add_argument("--per-dataset", type=int, default=140)
+    parser.add_argument("--max-samples", type=int, default=1000)
     parser.add_argument("--topk", type=int, default=128)
     parser.add_argument("--max-new-tokens", type=int, default=384)
     parser.add_argument("--shard-size", type=int, default=50)
     parser.add_argument("--load-4bit", action="store_true")
     args = parser.parse_args()
 
+    from huggingface_hub import HfApi
     from transformers import AutoModelForImageTextToText, AutoTokenizer, BitsAndBytesConfig
 
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    hf_api = HfApi(token=token) if args.hf_cache_repo else None
+    if hf_api is not None:
+        hf_api.create_repo(repo_id=args.hf_cache_repo, repo_type="dataset", private=True, exist_ok=True)
 
     prompts = load_all_wave3b_prompts(token=token, per_dataset=args.per_dataset)[: args.max_samples]
     print(f"\n[NB1] Total verified prompts: {len(prompts)}", flush=True)
@@ -240,13 +245,29 @@ def main() -> None:
             if len(shard_records) >= args.shard_size:
                 shard_path = out_dir / f"opd_shard_{shard_idx:04d}.pt"
                 torch.save(shard_records, shard_path)
-                print(f"  [Shard {shard_idx}] saved {len(shard_records)} items ({i+1}/{len(prompts)}, {time.time()-t0:.1f}s)", flush=True)
+                if hf_api is not None:
+                    hf_api.upload_file(
+                        path_or_fileobj=str(shard_path),
+                        path_in_repo=shard_path.name,
+                        repo_id=args.hf_cache_repo,
+                        repo_type="dataset",
+                    )
+                    shard_path.unlink(missing_ok=True)
+                print(f"  [Shard {shard_idx}] saved+synced {len(shard_records)} items ({i+1}/{len(prompts)}, {time.time()-t0:.1f}s)", flush=True)
                 shard_records = []
                 shard_idx += 1
 
     if shard_records:
         shard_path = out_dir / f"opd_shard_{shard_idx:04d}.pt"
         torch.save(shard_records, shard_path)
+        if hf_api is not None:
+            hf_api.upload_file(
+                path_or_fileobj=str(shard_path),
+                path_in_repo=shard_path.name,
+                repo_id=args.hf_cache_repo,
+                repo_type="dataset",
+            )
+            shard_path.unlink(missing_ok=True)
         shard_idx += 1
 
     meta = {
@@ -256,7 +277,15 @@ def main() -> None:
         "num_shards": shard_idx,
         "elapsed_s": round(time.time() - t0, 1),
     }
-    (out_dir / "cache_manifest.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    manifest_path = out_dir / "cache_manifest.json"
+    manifest_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    if hf_api is not None:
+        hf_api.upload_file(
+            path_or_fileobj=str(manifest_path),
+            path_in_repo=manifest_path.name,
+            repo_id=args.hf_cache_repo,
+            repo_type="dataset",
+        )
     print(f"\n[NB1 COMPLETE] {meta}", flush=True)
 
 
