@@ -119,42 +119,50 @@ def run_phase_opd(
     losses: list[float] = []
     opt.zero_grad(set_to_none=True)
 
-    for shard_path in shards:
-        records = torch.load(shard_path, map_location="cpu", weights_only=False)
-        for rec in records:
+    # Loop epochs over the small cache until max_steps (a single pass stopped at ~141 steps).
+    epoch = 0
+    while step < max_steps:
+        epoch += 1
+        step_at_epoch_start = step
+        for shard_path in shards:
             if step >= max_steps:
                 break
-            input_ids = rec["input_ids"].long().unsqueeze(0).to(model.device)
-            prompt_len = int(rec["prompt_len"])
-            top_idx = rec["top_indices"].to(model.device)
-            top_lp = rec["top_logprobs"].to(model.device)
+            records = torch.load(shard_path, map_location="cpu", weights_only=False)
+            for rec in records:
+                if step >= max_steps:
+                    break
+                input_ids = rec["input_ids"].long().unsqueeze(0).to(model.device)
+                prompt_len = int(rec["prompt_len"])
+                top_idx = rec["top_indices"].to(model.device)
+                top_lp = rec["top_logprobs"].to(model.device)
 
-            logits = model(input_ids=input_ids).logits[0, prompt_len - 1 : -1, :]
-            targets = input_ids[0, prompt_len:]
-            n_tok = min(logits.shape[0], targets.shape[0], top_idx.shape[0])
-            if n_tok < 4:
-                continue
+                logits = model(input_ids=input_ids).logits[0, prompt_len - 1 : -1, :]
+                targets = input_ids[0, prompt_len:]
+                n_tok = min(logits.shape[0], targets.shape[0], top_idx.shape[0])
+                if n_tok < 4:
+                    continue
 
-            logits = logits[:n_tok]
-            targets = targets[:n_tok]
-            loss_ce = F.cross_entropy(logits.float(), targets)
-            loss_kl = sparse_topk_kl_loss(logits, top_idx[:n_tok], top_lp[:n_tok], temperature=1.0)
-            loss = ((1.0 - alpha_kl) * loss_ce + alpha_kl * loss_kl) / grad_accum
-            loss.backward()
+                logits = logits[:n_tok]
+                targets = targets[:n_tok]
+                loss_ce = F.cross_entropy(logits.float(), targets)
+                loss_kl = sparse_topk_kl_loss(logits, top_idx[:n_tok], top_lp[:n_tok], temperature=1.0)
+                loss = ((1.0 - alpha_kl) * loss_ce + alpha_kl * loss_kl) / grad_accum
+                loss.backward()
 
-            tokens_processed += n_tok
-            micro += 1
-            if micro % grad_accum == 0:
-                torch.nn.utils.clip_grad_norm_(trainable, 1.0)
-                opt.step()
-                opt.zero_grad(set_to_none=True)
-                step += 1
-                val = float(loss.item() * grad_accum)
-                losses.append(val)
-                if step % 25 == 0 or step == 1:
-                    print(f"  [Phase 3B-1 OPD] step={step}/{max_steps} loss={val:.4f} tokens={tokens_processed}", flush=True)
-        if step >= max_steps:
-            break
+                tokens_processed += n_tok
+                micro += 1
+                if micro % grad_accum == 0:
+                    torch.nn.utils.clip_grad_norm_(trainable, 1.0)
+                    opt.step()
+                    opt.zero_grad(set_to_none=True)
+                    step += 1
+                    val = float(loss.item() * grad_accum)
+                    losses.append(val)
+                    if step % 25 == 0 or step == 1:
+                        print(f"  [Phase 3B-1 OPD] step={step}/{max_steps} loss={val:.4f} tokens={tokens_processed}", flush=True)
+        if step == step_at_epoch_start:
+            raise RuntimeError("OPD epoch made no optimizer step; cache too small or all records < 4 tokens")
+        print(f"  [Phase 3B-1 OPD] epoch {epoch} done at step={step}", flush=True)
 
     return {
         "steps": step,

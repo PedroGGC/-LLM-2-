@@ -68,3 +68,26 @@ def test_write_hf_mtp_sharded_index_unites_shards_zero_copy(tmp_path: Path) -> N
 
     cfg = json.loads((tmp_path / "config.json").read_text(encoding="utf-8"))
     assert cfg["text_config"]["num_nextn_predict_layers"] == 1
+
+
+def test_run_phase_opd_loops_epochs_until_max_steps(tmp_path: Path) -> None:
+    class Tiny(torch.nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.emb = torch.nn.Embedding(16, 16)
+            self.device = torch.device("cpu")
+
+        def forward(self, input_ids):  # noqa: ANN001
+            return type("O", (), {"logits": self.emb(input_ids)})()
+
+    torch.manual_seed(0)
+    recs = [
+        {"input_ids": torch.randint(0, 16, (12,)), "prompt_len": 4,
+         "top_indices": torch.randint(0, 16, (8, 4)), "top_logprobs": torch.randn(8, 4)}
+        for _ in range(6)
+    ]
+    torch.save(recs, tmp_path / "opd_shard_0000.pt")
+    # 6 records / grad_accum 2 = 3 steps per epoch; 10 steps needs 4 epochs.
+    out = nb2.run_phase_opd(Tiny(), tmp_path, grad_accum=2, max_steps=10)
+    assert out["steps"] == 10
+    assert out["loss_end"] is not None
