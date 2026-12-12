@@ -30,8 +30,10 @@ from typing import Any
 
 WORK_ROOT = Path("/tmp/lumina_pro_eval_a")
 OUT_REPORT = Path("/kaggle/working/lumina2_pro_eval_wave_a.json")
-GGUF_REPO = os.environ.get("LUMINA_GGUF_REPO", "Lennister/Lumina-2-9B-v1.0-GGUF")
-GGUF_FILE = os.environ.get("LUMINA_GGUF_FILE", "Lumina-2-9B-v1.0-Q8_0.gguf")
+GGUF_REPO = os.environ.get("LUMINA_GGUF_REPO", "Lennister/Lumina-2-9B-v2.0-GGUF")
+GGUF_FILE = os.environ.get("LUMINA_GGUF_FILE", "Lumina-2-9B-v2.0-Q8_0.gguf")
+MMPROJ_FILE = os.environ.get("LUMINA_MMPROJ_FILE", "mmproj-Lumina-2-9B-v2.0-F16.gguf")
+USE_MTP = os.environ.get("LUMINA_USE_MTP", "0").lower() in ("1", "true", "yes")
 SERVER_URL = "http://127.0.0.1:8080/v1/chat/completions"
 
 QWEN_REF_SCORES: dict[str, dict[str, float | None]] = {
@@ -214,11 +216,7 @@ def build_llama_server(llama_dir: Path) -> Path:
     return server_bin
 
 
-def query_server(prompt: str, max_tokens: int = 2048, temperature: float = 0.0, system: str | None = None) -> str:
-    messages: list[dict[str, str]] = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": prompt})
+def query_server_messages(messages: list[dict[str, Any]], max_tokens: int = 2048, temperature: float = 0.0) -> str:
     payload = json.dumps(
         {
             "model": "lumina-2-9b",
@@ -234,9 +232,55 @@ def query_server(prompt: str, max_tokens: int = 2048, temperature: float = 0.0, 
     msg = data["choices"][0]["message"]
     content = msg.get("content") or ""
     reasoning = msg.get("reasoning_content") or ""
-    if content.strip():
-        return content
-    return reasoning
+    return content if content.strip() else reasoning
+
+
+def query_server(prompt: str, max_tokens: int = 2048, temperature: float = 0.0, system: str | None = None) -> str:
+    messages: list[dict[str, Any]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": prompt})
+    return query_server_messages(messages, max_tokens=max_tokens, temperature=temperature)
+
+
+def start_llama_server(
+    server_bin: Path,
+    gguf_path: str,
+    log_path: Path,
+    *,
+    ctx_size: int = 16384,
+    n_parallel: int = 2,
+    mmproj_path: str | None = None,
+    use_mtp: bool = False,
+) -> tuple[subprocess.Popen[Any], Any]:
+    cmd = [
+        str(server_bin),
+        "-m", gguf_path,
+        "-ngl", "999",
+        "-c", str(ctx_size),
+        "-np", str(n_parallel),
+        "--port", "8080",
+        "--host", "127.0.0.1",
+    ]
+    if mmproj_path:
+        cmd.extend(["--mmproj", mmproj_path])
+    if use_mtp:
+        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
+    print(f"=== Starting llama-server: {' '.join(cmd)} ===", flush=True)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_f = open(log_path, "w", encoding="utf-8")
+    proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT)
+    for _ in range(150):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as r:
+                if r.status == 200:
+                    print("[Server OK] llama-server is healthy on :8080", flush=True)
+                    return proc, log_f
+        except Exception:
+            time.sleep(2)
+    proc.terminate()
+    log_f.close()
+    raise RuntimeError("llama-server failed to become healthy within 300s")
 
 
 def run_parallel(items: list[Any], fn: Any, workers: int = 2) -> list[Any]:
@@ -309,39 +353,14 @@ def main() -> None:
     print(f"\n=== Downloading {GGUF_REPO}/{GGUF_FILE} ===", flush=True)
     gguf_path = hf_hub_download(repo_id=GGUF_REPO, filename=GGUF_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
 
-    server_cmd = [
-        str(server_bin),
-        "-m",
+    server_proc, server_log = start_llama_server(
+        server_bin,
         gguf_path,
-        "-ngl",
-        "999",
-        "-c",
-        "16384",
-        "-np",
-        "2",
-        "--port",
-        "8080",
-        "--host",
-        "127.0.0.1",
-    ]
-    print(f"=== Starting llama-server: {' '.join(server_cmd)} ===", flush=True)
-    server_log = open(WORK_ROOT / "llama_server.log", "w", encoding="utf-8")
-    server_proc = subprocess.Popen(server_cmd, stdout=server_log, stderr=subprocess.STDOUT)
-
-    # Wait for server health
-    ready = False
-    for _ in range(120):
-        try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as r:
-                if r.status == 200:
-                    ready = True
-                    break
-        except Exception:
-            time.sleep(2)
-    if not ready:
-        server_proc.terminate()
-        raise RuntimeError("llama-server failed to become healthy within 240s")
-    print("[Server OK] llama-server is healthy on :8080", flush=True)
+        WORK_ROOT / "llama_server.log",
+        ctx_size=16384,
+        n_parallel=2,
+        use_mtp=USE_MTP,
+    )
 
     report: dict[str, Any] = {
         "model": f"{GGUF_REPO}/{GGUF_FILE}",

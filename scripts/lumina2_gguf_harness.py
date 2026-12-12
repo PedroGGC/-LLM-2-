@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -281,26 +282,106 @@ def format_markdown_table(entries: list[BenchEntry]) -> str:
     return "\n".join(lines)
 
 
+def parse_llama_cli_timings(stderr_and_stdout: str) -> dict[str, float | None]:
+    """Parse prompt/eval tok/s and draft acceptance rate from llama-cli / llama-completion stderr."""
+    pp_m = re.findall(r"prompt eval time\s*=.*?\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)", stderr_and_stdout)
+    tg_m = re.findall(r"(?<!prompt )eval time\s*=.*?\(\s*[\d.]+\s*ms per token,\s*([\d.]+)\s*tokens per second\)", stderr_and_stdout)
+    acc_m = re.findall(r"accept\s*=\s*([\d.]+)%", stderr_and_stdout)
+    return {
+        "pp_tok_s": round(float(pp_m[-1]), 2) if pp_m else None,
+        "tg_tok_s": round(float(tg_m[-1]), 2) if tg_m else None,
+        "mtp_accept_pct": round(float(acc_m[-1]), 2) if acc_m else None,
+    }
+
+
+def run_mtp_ab_bench(
+    llama_cli_bin: str,
+    model_label: str,
+    quant: str,
+    gguf_path: str,
+    *,
+    mtp_enabled: bool,
+    n_predict: int = 256,
+    draft_n_max: int = 6,
+    prompt: str = "Explain step by step how attention mechanisms and linear recurrence (Gated DeltaNet) complement each other in a hybrid 9B language model, and derive the KV-cache memory formula.",
+) -> dict[str, Any]:
+    """Measure real decode tok/s, NVML watts, VRAM, and mJ/tok with MTP speculative decoding ON vs OFF."""
+    path_obj = Path(gguf_path)
+    if not path_obj.is_file():
+        return {"model_label": model_label, "quant": quant, "mtp_enabled": mtp_enabled, "skipped_reason": "missing gguf"}
+    cmd = [
+        llama_cli_bin,
+        "-m",
+        str(path_obj),
+        "-ngl",
+        "999",
+        "-c",
+        "4096",
+        "-n",
+        str(n_predict),
+        "--temp",
+        "0",
+        "--no-display-prompt",
+        "-p",
+        prompt,
+    ]
+    if mtp_enabled:
+        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(draft_n_max)])
+    else:
+        cmd.extend(["--spec-type", "none"])
+
+    sampler = MultiGPUNVMLSampler(interval_s=0.05)
+    sampler.start()
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=300)
+    finally:
+        phys = sampler.stop()
+
+    combined = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    parsed = parse_llama_cli_timings(combined)
+    mj_per_tok, edp = compute_energy_from_throughput(parsed["tg_tok_s"], phys["avg_watts"])
+    return {
+        "model_label": model_label,
+        "quant": quant,
+        "mtp_enabled": mtp_enabled,
+        "draft_n_max": draft_n_max if mtp_enabled else 0,
+        "pp_tok_s": parsed["pp_tok_s"],
+        "tg_tok_s": parsed["tg_tok_s"],
+        "mtp_accept_pct": parsed["mtp_accept_pct"],
+        "avg_watts": phys["avg_watts"],
+        "peak_vram_gib": phys["peak_vram_gib"],
+        "mj_per_tok": mj_per_tok,
+        "edp_js_per_tok2": edp,
+        "skipped_reason": None if proc.returncode == 0 else f"rc={proc.returncode}: {combined.strip()[-240:]}",
+    }
+
+
 def convert_and_quantize_lumina(
     hf_dir: str,
     llama_cpp_dir: str,
     out_dir: str,
     quants: list[str],
     base_outtype: str = "f16",
+    model_prefix: str = "Lumina-2-9B-v2.0",
+    include_mtp: bool = True,
+    imatrix_path: str | None = None,
 ) -> dict[str, str]:
-    """Convert HF model to base GGUF (f16/bf16) + mmproj, then quantize requested profiles."""
+    """Convert HF model to base GGUF (f16/bf16, with optional MTP) + mmproj, then quantize requested profiles."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     convert_script = Path(llama_cpp_dir) / "convert_hf_to_gguf.py"
     quantize_bin = Path(llama_cpp_dir) / "build" / "bin" / "llama-quantize"
-    base_gguf = out / f"Lumina-2-9B-v1.0-{base_outtype.upper()}.gguf"
-    mmproj_gguf = out / "mmproj-Lumina-2-9B-v1.0-F16.gguf"
+    base_gguf = out / f"{model_prefix}-{base_outtype.upper()}.gguf"
+    mmproj_gguf = out / f"mmproj-{model_prefix}-F16.gguf"
 
     if not base_gguf.is_file():
-        subprocess.run(
-            ["python", str(convert_script), hf_dir, "--outfile", str(base_gguf), "--outtype", base_outtype],
-            check=True,
-        )
+        cmd = ["python", str(convert_script), hf_dir, "--outfile", str(base_gguf), "--outtype", base_outtype]
+        # Pass --mtp if supported by this llama.cpp revision (qwen35 maps mtp.* -> nextn.*).
+        if include_mtp:
+            help_out = subprocess.run(["python", str(convert_script), "--help"], capture_output=True, text=True, check=False).stdout
+            if "--mtp" in help_out:
+                cmd.append("--mtp")
+        subprocess.run(cmd, check=True)
     if not mmproj_gguf.is_file():
         res = subprocess.run(
             ["python", str(convert_script), hf_dir, "--mmproj", "--outfile", str(mmproj_gguf), "--outtype", "f16"],
@@ -314,9 +395,14 @@ def convert_and_quantize_lumina(
         q_upper = q.upper()
         if q_upper in ("F16", "BF16"):
             continue
-        q_path = out / f"Lumina-2-9B-v1.0-{q_upper}.gguf"
+        q_path = out / f"{model_prefix}-{q_upper}.gguf"
         if not q_path.is_file():
-            subprocess.run([str(quantize_bin), str(base_gguf), str(q_path), q_upper], check=True)
+            q_cmd = [str(quantize_bin)]
+            # Use imatrix for sub-8-bit quants (Q6_K, Q5_K_M, Q4_K_M, IQ3_M).
+            if imatrix_path and Path(imatrix_path).is_file() and q_upper != "Q8_0":
+                q_cmd.extend(["--imatrix", str(imatrix_path)])
+            q_cmd.extend([str(base_gguf), str(q_path), q_upper])
+            subprocess.run(q_cmd, check=True)
         produced[q_upper] = str(q_path)
     return produced
 
