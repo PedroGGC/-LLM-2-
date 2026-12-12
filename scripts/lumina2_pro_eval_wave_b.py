@@ -187,7 +187,7 @@ def main() -> None:
 
     # Phase 1: Short-context parallel server (-c 16384 -np 2) for MATH-500, GSM8K, LiveCodeBench, Global-PIQA
     server_proc, server_log = wa.start_llama_server(
-        server_bin, gguf_path, WORK_ROOT / "server_short.log", ctx_size=16384, n_parallel=2, use_mtp=USE_MTP
+        server_bin, gguf_path, WORK_ROOT / "server_short.log", ctx_size=24576, n_parallel=4, use_mtp=USE_MTP
     )
     try:
         # 1. MATH-500 (500/500)
@@ -197,7 +197,7 @@ def main() -> None:
         def _eval_m500(row: dict[str, Any]) -> bool:
             p = f"Solve the following math problem step by step and put your final answer inside \\boxed{{}}.\n\n{row['problem']}"
             return grade_math(wa.query_server(p, max_tokens=2048), str(row["answer"]))
-        res = wa.run_parallel(ds_m500, _eval_m500, workers=2)
+        res = wa.run_parallel(ds_m500, _eval_m500, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MATH-500"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -210,7 +210,7 @@ def main() -> None:
         def _eval_gsm(row: dict[str, Any]) -> bool:
             p = f"Solve step by step concisely and put your final numerical answer in \\boxed{{}}.\n\n{row['question']}"
             return grade_gsm8k(wa.query_server(p, max_tokens=1024), str(row["answer"]))
-        res = wa.run_parallel(ds_gsm, _eval_gsm, workers=2)
+        res = wa.run_parallel(ds_gsm, _eval_gsm, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["GSM8K"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -230,7 +230,7 @@ def main() -> None:
             )
             code = extract_python_code(wa.query_server(p, max_tokens=2048))
             return run_lcb_python_tests(code, str(row["public_test_cases"]))
-        res = wa.run_parallel(lcb_stdin, _eval_lcb, workers=2)
+        res = wa.run_parallel(lcb_stdin, _eval_lcb, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["LiveCodeBench-v6"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -255,7 +255,7 @@ def main() -> None:
             )
             gold = "A" if int(row["label"]) == 0 else "B"
             return wa.extract_mcq_letter(wa.query_server(p, max_tokens=256), "AB") == gold
-        res = wa.run_parallel(gpiqa_rows, _eval_gpiqa, workers=2)
+        res = wa.run_parallel(gpiqa_rows, _eval_gpiqa, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["Global-PIQA"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "configs": pref_cfgs, "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)

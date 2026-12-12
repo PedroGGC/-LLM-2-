@@ -209,7 +209,7 @@ def build_llama_server(llama_dir: Path) -> Path:
             )
         subprocess.run(cmake_cmd, cwd=str(llama_dir), check=True)
         subprocess.run(
-            ["cmake", "--build", "build", "--config", "Release", "--target", "llama-server", "-j", "2"],
+            ["cmake", "--build", "build", "--config", "Release", "--target", "llama-server", "-j", "3"],
             cwd=str(llama_dir),
             check=True,
         )
@@ -257,6 +257,7 @@ def start_llama_server(
         str(server_bin),
         "-m", gguf_path,
         "-ngl", "999",
+        "-fa", "on",
         "-c", str(ctx_size),
         "-np", str(n_parallel),
         "--port", "8080",
@@ -283,7 +284,7 @@ def start_llama_server(
     raise RuntimeError("llama-server failed to become healthy within 300s")
 
 
-def run_parallel(items: list[Any], fn: Any, workers: int = 2) -> list[Any]:
+def run_parallel(items: list[Any], fn: Any, workers: int = 4) -> list[Any]:
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         return list(ex.map(fn, items))
 
@@ -357,8 +358,8 @@ def main() -> None:
         server_bin,
         gguf_path,
         WORK_ROOT / "llama_server.log",
-        ctx_size=16384,
-        n_parallel=2,
+        ctx_size=24576,
+        n_parallel=4,
         use_mtp=USE_MTP,
     )
 
@@ -380,7 +381,7 @@ def main() -> None:
             out = query_server(prompt, max_tokens=6144, temperature=0.0)
             pred = extract_aime_int(out)
             return pred is not None and pred == int(row["answer"])
-        aime_res = run_parallel(ds_aime, _eval_aime, workers=2)
+        aime_res = run_parallel(ds_aime, _eval_aime, workers=4)
         k, n = sum(aime_res), len(aime_res)
         acc, lo, hi = wilson_ci(k, n)
         report["benchmarks"]["AIME-2026"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 30/30, max_tok=6144"}
@@ -405,7 +406,7 @@ def main() -> None:
             prompt = f"Answer the following scientific multiple-choice question. Reason carefully and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{q}\n\nOptions:\n{rendered}"
             out = query_server(prompt, max_tokens=4096, temperature=0.0)
             return extract_mcq_letter(out, "ABCD") == gold
-        gpqa_res = run_parallel(gpqa_items, _eval_gpqa, workers=2)
+        gpqa_res = run_parallel(gpqa_items, _eval_gpqa, workers=4)
         k, n = sum(gpqa_res), len(gpqa_res)
         acc, lo, hi = wilson_ci(k, n)
         report["benchmarks"]["GPQA-Diamond"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 198/198, max_tok=4096"}
@@ -425,7 +426,7 @@ def main() -> None:
             )
             out = query_server(prompt, max_tokens=1024, temperature=0.0)
             return grade_typed_decisions(out, gold_obj)
-        td_res = run_parallel(ds_td, _eval_td, workers=2)
+        td_res = run_parallel(ds_td, _eval_td, workers=4)
         tot_f = sum(x[1] for x in td_res)
         cor_f = sum(x[0] for x in td_res)
         exact_rec = sum(1 for x in td_res if x[2])
@@ -448,7 +449,7 @@ def main() -> None:
             def _gen_if(row: dict[str, Any]) -> tuple[dict[str, Any], str]:
                 out = query_server(row["prompt"], max_tokens=2048, temperature=0.0)
                 return row, strip_thinking(out)
-            gen_pairs = run_parallel(ds_if, _gen_if, workers=2)
+            gen_pairs = run_parallel(ds_if, _gen_if, workers=4)
             strict_pass = 0
             loose_pass = 0
             evaluated = 0
@@ -495,7 +496,7 @@ def main() -> None:
             prompt = f"Answer the following multiple-choice question. Reason concisely and put ONLY the final letter inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
             out = query_server(prompt, max_tokens=2048, temperature=0.0)
             return extract_mcq_letter(out, letters) == str(row["answer"]).strip().upper()
-        mpro_res = run_parallel(ds_mpro, _eval_mpro, workers=2)
+        mpro_res = run_parallel(ds_mpro, _eval_mpro, workers=4)
         k, n = sum(mpro_res), len(mpro_res)
         acc, lo, hi = wilson_ci(k, n)
         report["benchmarks"]["MMLU-Pro"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "300 stratified, max_tok=2048"}
@@ -521,7 +522,7 @@ def main() -> None:
             prompt = f"Answer the following multiple-choice question. Reason concisely and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
             out = query_server(prompt, max_tokens=1536, temperature=0.0)
             return extract_mcq_letter(out, "ABCD") == gold
-        redux_res = run_parallel(ds_redux, _eval_redux, workers=2)
+        redux_res = run_parallel(ds_redux, _eval_redux, workers=4)
         k, n = sum(redux_res), len(redux_res)
         acc, lo, hi = wilson_ci(k, n)
         report["benchmarks"]["MMLU-Redux"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "300 stratified clean, max_tok=1536"}
@@ -538,7 +539,7 @@ def main() -> None:
             prompt = f"Answer the following graduate-level multiple-choice question. Reason carefully and put ONLY the final letter inside \\boxed{{}}.\n\nQuestion:\n{row['question']}\n\nOptions:\n{rendered}"
             out = query_server(prompt, max_tokens=3072, temperature=0.0)
             return extract_mcq_letter(out, letters) == str(row["answer_letter"]).strip().upper()
-        sgpqa_res = run_parallel(ds_sgpqa, _eval_sgpqa, workers=2)
+        sgpqa_res = run_parallel(ds_sgpqa, _eval_sgpqa, workers=4)
         k, n = sum(sgpqa_res), len(sgpqa_res)
         acc, lo, hi = wilson_ci(k, n)
         report["benchmarks"]["SuperGPQA"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "200 stratified, max_tok=3072"}

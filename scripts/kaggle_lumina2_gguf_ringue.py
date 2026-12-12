@@ -117,7 +117,7 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path, Path, Path]:
             [
                 "cmake", "--build", "build", "--config", "Release",
                 "--target", "llama-bench", "llama-quantize", "llama-imatrix", "llama-cli",
-                "-j", "2",
+                "-j", "3",
             ],
             cwd=llama_dir,
         )
@@ -241,8 +241,9 @@ def main() -> None:
             "-f", str(calib_file),
             "-o", str(imatrix_path),
             "-ngl", "999",
+            "-fa", "on",
             "-c", "512",
-            "--chunks", "48",
+            "--chunks", "32",
         ],
         check=False,
     )
@@ -321,13 +322,9 @@ def main() -> None:
         Path(gguf_path).unlink(missing_ok=True)
     shutil.rmtree(lumina_gguf_dir, ignore_errors=True)
 
-    # Rivals: download one quant at a time, measure, then delete to avoid Kaggle disk exhaustion
+    # Rivals: only measure Gemma-4-12B-it Q8_0 (Qwen3.5-9B F16/Q8/Q4 & Gemma Q4 already verified on 2x T4 in Campaign 020)
     rival_specs = [
-        ("Qwen3.5-9B", "unsloth/Qwen3.5-9B-GGUF", "F16", ["F16.gguf", "BF16.gguf"]),
-        ("Qwen3.5-9B", "unsloth/Qwen3.5-9B-GGUF", "Q8_0", ["Q8_0.gguf"]),
-        ("Qwen3.5-9B", "unsloth/Qwen3.5-9B-GGUF", "Q4_K_M", ["Q4_K_M.gguf"]),
         ("Gemma-4-12B-it", "unsloth/gemma-4-12b-it-GGUF", "Q8_0", ["Q8_0.gguf"]),
-        ("Gemma-4-12B-it", "unsloth/gemma-4-12b-it-GGUF", "Q4_K_M", ["Q4_K_M.gguf"]),
     ]
 
     rival_cache = WORK_ROOT / "rivals"

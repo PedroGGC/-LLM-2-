@@ -315,6 +315,8 @@ def run_mtp_ab_bench(
         str(path_obj),
         "-ngl",
         "999",
+        "-fa",
+        "on",
         "-c",
         "4096",
         "-n",
@@ -322,6 +324,8 @@ def run_mtp_ab_bench(
         "--temp",
         "0",
         "--no-display-prompt",
+        "-no-cnv",
+        "-st",
         "-p",
         prompt,
     ]

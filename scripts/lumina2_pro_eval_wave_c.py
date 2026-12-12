@@ -131,7 +131,7 @@ def main() -> None:
     mmproj_path = hf_hub_download(repo_id=GGUF_REPO, filename=MMPROJ_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
 
     server_proc, server_log = wa.start_llama_server(
-        server_bin, gguf_path, WORK_ROOT / "server_vision_c.log", ctx_size=8192, n_parallel=2, mmproj_path=mmproj_path, use_mtp=USE_MTP
+        server_bin, gguf_path, WORK_ROOT / "server_vision_c.log", ctx_size=16384, n_parallel=4, mmproj_path=mmproj_path, use_mtp=USE_MTP
     )
     report: dict[str, Any] = {
         "model": f"{GGUF_REPO}/{GGUF_FILE} + {MMPROJ_FILE}",
@@ -157,7 +157,7 @@ def main() -> None:
             opts = parse_options_list(row.get("options"))
             p, _ = format_mcq_prompt(str(row["question"]), opts) if opts else (f"{row['question']}\nPut your final answer in \\boxed{{}}.", "")
             return grade_short_or_mcq(query_vision(p, imgs, max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(mmmu_rows, _eval_mmmu, workers=2)
+        res = wa.run_parallel(mmmu_rows, _eval_mmmu, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMMU"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -167,7 +167,7 @@ def main() -> None:
         print("\n=== [2/6] MMMU/MMMU_Pro (300 standard-4) ===", flush=True)
         t0 = time.time()
         ds_mpro = wa.stratified_sample(list(load_dataset("MMMU/MMMU_Pro", "standard (4 options)", split="test", token=token)), "subject", 300, seed=42)
-        res = wa.run_parallel(ds_mpro, _eval_mmmu, workers=2)
+        res = wa.run_parallel(ds_mpro, _eval_mmmu, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMMU-Pro"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -182,7 +182,7 @@ def main() -> None:
             q = str(row.get("query") or row["question"])
             p = f"{q}\nPut your final answer inside \\boxed{{}}."
             return grade_short_or_mcq(query_vision(p, [row.get("decoded_image")], max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(ds_mvista, _eval_mvista, workers=2)
+        res = wa.run_parallel(ds_mvista, _eval_mvista, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MathVista-mini"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -196,7 +196,7 @@ def main() -> None:
             opts = parse_options_list(row.get("options"))
             p, _ = format_mcq_prompt(str(row["question"]), opts) if opts else (f"{row['question']}\nSolve step by step and put your final answer inside \\boxed{{}}.", "")
             return grade_short_or_mcq(query_vision(p, [row.get("decoded_image")], max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(ds_mvis, _eval_mvis, workers=2)
+        res = wa.run_parallel(ds_mvis, _eval_mvis, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MathVision"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -213,7 +213,7 @@ def main() -> None:
             if len(gold) == 1 and gold.upper() in "ABCD":
                 return wa.extract_mcq_letter(pred, "ABCD") == gold.upper()
             return grade_short_or_mcq(pred, gold)
-        res = wa.run_parallel(ds_rw, _eval_rw, workers=2)
+        res = wa.run_parallel(ds_rw, _eval_rw, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["RealWorldQA"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -226,7 +226,7 @@ def main() -> None:
         def _eval_ms(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nPut ONLY the final option letter (A/B/C/D) inside \\boxed{{}}."
             return wa.extract_mcq_letter(query_vision(p, [row.get("image")], max_tokens=512), "ABCD") == str(row["answer"]).strip().upper()
-        res = wa.run_parallel(ds_ms, _eval_ms, workers=2)
+        res = wa.run_parallel(ds_ms, _eval_ms, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMStar"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)

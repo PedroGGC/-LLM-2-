@@ -148,7 +148,7 @@ def main() -> None:
     mmproj_path = hf_hub_download(repo_id=GGUF_REPO, filename=MMPROJ_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
 
     server_proc, server_log = wa.start_llama_server(
-        server_bin, gguf_path, WORK_ROOT / "server_vision_d.log", ctx_size=8192, n_parallel=2, mmproj_path=mmproj_path, use_mtp=USE_MTP
+        server_bin, gguf_path, WORK_ROOT / "server_vision_d.log", ctx_size=16384, n_parallel=4, mmproj_path=mmproj_path, use_mtp=USE_MTP
     )
     report: dict[str, Any] = {
         "model": f"{GGUF_REPO}/{GGUF_FILE} + {MMPROJ_FILE}",
@@ -166,7 +166,7 @@ def main() -> None:
         def _eval_ocr(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nAnswer concisely with the exact text/value from the image."
             return grade_ocrbench(wc.query_vision(p, [row.get("image")], max_tokens=256), row["answer"])
-        res = wa.run_parallel(ds_ocr, _eval_ocr, workers=2)
+        res = wa.run_parallel(ds_ocr, _eval_ocr, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["OCRBench"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -182,7 +182,7 @@ def main() -> None:
             ans_raw = str(row["answer"]).strip()
             gold = letters[int(ans_raw)] if ans_raw.isdigit() and int(ans_raw) < len(letters) else ans_raw.upper()
             return wa.extract_mcq_letter(wc.query_vision(p, [row.get("image")], max_tokens=512), letters) == gold
-        res = wa.run_parallel(ds_ai2d, _eval_ai2d, workers=2)
+        res = wa.run_parallel(ds_ai2d, _eval_ai2d, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["AI2D"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -195,7 +195,7 @@ def main() -> None:
         def _eval_hal(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nAnswer with ONLY Yes or No."
             return grade_yes_no(wc.query_vision(p, [row.get("image")], max_tokens=128), str(row["gt_answer"]).strip() == "1")
-        res = wa.run_parallel(ds_hal, _eval_hal, workers=2)
+        res = wa.run_parallel(ds_hal, _eval_hal, workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["HallusionBench"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
