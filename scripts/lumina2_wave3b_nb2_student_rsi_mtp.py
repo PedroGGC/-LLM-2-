@@ -188,17 +188,20 @@ def run_phase_darwin_rsi(
             enc = tokenizer(text_in, return_tensors="pt").to(model.device)
             plen = int(enc["input_ids"].shape[1])
 
-            cands: list[str] = []
-            for s in range(k_samples):
-                out = model.generate(
+            # 1 greedy + (K-1) sampled in one batched call: decode is bandwidth-bound, batching is ~free.
+            out = model.generate(**enc, max_new_tokens=384, do_sample=False, pad_token_id=tokenizer.eos_token_id)
+            cands: list[str] = [tokenizer.decode(out[0, plen:], skip_special_tokens=True)]
+            if k_samples > 1:
+                outs = model.generate(
                     **enc,
                     max_new_tokens=384,
-                    do_sample=(s > 0),
-                    temperature=0.6 if s > 0 else 1.0,
+                    do_sample=True,
+                    temperature=0.6,
                     top_p=0.95,
+                    num_return_sequences=k_samples - 1,
                     pad_token_id=tokenizer.eos_token_id,
                 )
-                cands.append(tokenizer.decode(out[0, plen:], skip_special_tokens=True))
+                cands += [tokenizer.decode(o[plen:], skip_special_tokens=True) for o in outs]
 
             best = select_shortest_verified(cands, lambda c: verify_math_answer(c, row["answer"]))
             if best:
