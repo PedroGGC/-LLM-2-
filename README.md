@@ -6,24 +6,71 @@ Laboratório Python/PyTorch de pesquisa e engenharia em modelos de linguagem hí
 
 ---
 
-## 🏆 Estado Atual — `Lumina-2-9B v1.0` Finalizado (02/12/2026)
+## 🏆 Estado Atual — `Lumina-2-9B v2.0` Encerrado & Publicado (13/12/2026)
 
-O **`Lumina-2-9B v1.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas**) combina a arquitetura híbrida nativa **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT) com **`Engram v2` em RAM CPU**, **`Muon` contínuo (Onda 2)**, **`MLAfication c_KV=512` (`−62,5%` KV)**, **`TEAL 40%`** e perfis **`Lumina-Q8/Q6/Q5/Q4`** (cabendo em **`5,209 GiB` de VRAM** no perfil `Q4`).
+O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas**) encerra oficialmente a geração **Lumina 2**. Construído sobre a arquitetura híbrida **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT), combina `Engram v2` em RAM, `Muon` contínuo (Onda 2), `MLAfication c_KV=512`, `TEAL 40%` e o pós-treino final da **Onda 3b (`Colab L4`)**: **OPD** (`280` passos, `2` épocas, `230.302` tokens, `loss 0,9644 → 0,0522`) + **Darwin-RSI** (`58/60` = `96,7%` soluções verificadas concisas).
 
-### Placar Simétrico `Ringue v2` (`Q4 vs Q4` na `NVIDIA L40S`, `5,209 GiB` VRAM)
+### Artefatos Oficiais no Hugging Face
+- **BF16 + Sidecar MTP:** [`Lennister/Lumina-2-9B-v2.0`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0) (`775` chaves base + `mtp_head.safetensors` `15` chaves, `19,33 GB`).
+- **GGUF + `imatrix` + Multimodal:** [`Lennister/Lumina-2-9B-v2.0-GGUF`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0-GGUF) (`F16` `18,41 GB`, `Q8_0` `9,79 GB`, `Q6_K` `7,56 GB`, `Q5_K_M` `6,67 GB`, `Q4_K_M` `5,83 GB`, `IQ3_M` `4,58 GB`, `mmproj-F16` `0,92 GB`, `.imatrix`).
 
-| Modelo (`Lumina-Q4` idêntico) | `val_ppl` | `Mean Quality` | `DocVQA` | `ChartQA` | `ARC-C (200)` | `PIQA (200)` | `GSM8K (50)` | `PT-BR` | `IPW` | McNemar (`Lumina` vs Rival) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **`Lumina-2-9B-v1.0-Q4`** | **`7,5748`** 🏆 | **`0,7158`** 🏆 | **`85,0%`** 🏆 | **`82,5%`** 🏆 | **`49,0%`** 🏆 | `80,0%` | `58,0%` | `75,0%`\* | **`0,002867`** 🏆 | — |
-| `ornith-ai/Ornith-1.5-9B-Q4` | `10,4398` | `0,7113` | `80,0%` | `77,5%` | `44,0%` | `82,0%` | `62,0%` | `81,25%` | `0,002811` | **`1–0`** (`ARC-C p=0,041`) |
-| `Qwen/Qwen3.5-9B-Q4` | `9,6744` | `0,5863` | `72,5%` | `70,0%` | `43,5%` | `80,5%` | `4,0%` | `81,25%` | `0,002448` | **`2–0`** (`ARC-C p=0,035`, `GSM8K p<1e-7`) |
+### Ringue Físico NVML (`Kaggle 2× Tesla T4`, `sm_75`, `llama-bench` `pp=512 / tg=128`)
 
-*\*Em `Q5/Q6/Q8/BF16`, `Lumina-2-9B v1.0` mantém **`81,25%`** em `PT-BR` e **`7,0132–7,3765`** de `val_ppl` (`Q5` cabe em `6,246 GiB` de VRAM a `25,04 tok/s`).*
+| Modelo | Quant | `d=0` `tg` (`tok/s`) | `d=0` `mJ/tok` | `d=0` VRAM | `d=16K` `tg` (`tok/s`) | `d=16K` `mJ/tok` | `d=16K` VRAM | `d=16K` `EDP` (J·s/tok²) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **`Lumina-2-9B v2.0`** | **`Q4_K_M`** | **`42,19`** 🏆 | **`1968,0`** 🏆 | `6,66 GiB` | **`38,70`** 🏆 | **`3055,0`** 🏆 | `7,28 GiB` | **`0,0789`** 🏆 |
+| **`Lumina-2-9B v2.0`** | `Q5_K_M` | `38,22` | `2150,2` | `7,29 GiB` | `35,28` | `3375,9` | `7,92 GiB` | `0,0957` |
+| **`Lumina-2-9B v2.0`** | `IQ3_M` | `34,95` | `2799,1` | **`5,65 GiB`** 🏆 | `32,84` | `3693,7` | **`6,28 GiB`** 🏆 | `0,1125` |
+| **`Lumina-2-9B v2.0`** | `Q8_0` | `29,19` | `2661,2` | `9,76 GiB` | `27,44` | `4302,1` | `10,39 GiB` | `0,1568` |
+| **`Lumina-2-9B v2.0`** | `F16` | `16,78` *(pp `1438`)* | `5587,6` | `16,74 GiB` | `16,21` *(pp `1042`)* | `6991,4` | `17,36 GiB` | `0,4313` |
+| `Lumina-2-9B v1.0` | `Q4_K_M` | `41,19` | `1988,6` | `6,66 GiB` | `37,94` | `3195,6` | `7,28 GiB` | `0,0842` |
+| `Qwen3.5-9B` | `Q4_K_M` | `41,17` | `2682,5` | `6,65 GiB` | `37,47` | `3183,6` | `7,27 GiB` | `0,0850` |
+| `Gemma-4-12B-it` | `Q4_K_M` | `28,85` | `3089,8` | `8,68 GiB` | `26,27` | `4554,6` | `9,37 GiB` | `0,1734` |
+| `Gemma-4-12B-it` | `Q8_0` | `18,74` | `5875,1` | `13,83 GiB` | `17,56` | `6739,2` | `14,52 GiB` | `0,3838` |
 
-### Escada de Quantização (`Q8 → Q4`) & Contexto Extremo (`256K`)
-- **Escada `Lumina-2-9B v1.0` (`L40S`):** `Q8` (`9,93 GiB`, `ppl=7,0153`, `ARC-C(100)=56%`) → `Q6` (`8,46 GiB`, `ppl=7,2719`, `20,77 tok/s`) → **`Q5`** (`6,25 GiB`, `ppl=7,3765`, `25,04 tok/s`, `PT-BR=81,25%`) → **`Q4`** (**`5,209 GiB` VRAM**, **`26,54 tok/s`**, **`7.031 mJ/tok`**, **`IPW=0,003483`**).
-- **Contexto Extremo (`Lumina-2-9B-v1.0-Q4`):** **`RULER 64K = 100%`** (`17,50 GiB`) → **`128K = 100%`** (`19,36 GiB`) → **`256K = 100%`** (`23,09 GiB`), sem OOM.
-- **Alinhamento limpo:** **`0 / 100` recusas (`0,0%`)** na auditoria de 100 prompts (PT-BR + EN).
+- **Destaques físicos:** em `16K`, `Lumina-2-9B v2.0 Q4_K_M` é **`1,47×` mais rápido**, consome **`−32,9%` energia** e tem **`2,20×` melhor EDP** que `Gemma-4-12B-it Q4_K_M` (e **`1,56×` / `−36,2%` / `2,45×` EDP** em `Q8_0`), crescendo apenas **`+625 MiB`** de VRAM entre `0` e `16K`. Exportar `F16` em vez de `BF16` entregou **`5,38×`** de prefill na `T4` (`1438` vs `268 tok/s`).
+- **Pendência declarada (MTP):** o A/B de *self-speculative MTP* em GGUF (`0/4`) foi **pulado** porque o binário `llama-completion` não suportou `--spec-type`; o speedup MTP em GGUF não foi medido empiricamente.
+
+### Bateria Completa das 4 Waves (`Lumina-2-9B-v2.0-Q8_0` + `mmproj-F16`, `2× T4`, `mtp=False`)
+
+**22 benchmarks concluídos** + **4 não concluídos/pulados/zero** (todos relatados integralmente; tabela completa com IC 95% e tempos em [`VALIDATION.md`](VALIDATION.md)):
+
+| Wave | Benchmark | `Lumina-2-9B v2.0 (Q8_0)` | Referência Oficial (Contexto) |
+|---|---|---:|---|
+| **A (Texto)** | **MMLU-Redux** (`300`) | **`81,33%`** (`244/300`) | `Qwen3.5-9B: 91,1%` |
+| **A (Texto)** | **IFEval** (`541`, strict / loose) | **`73,94%`** *(loose `75,79%`)* | `Qwen3.5-9B: 91,5%` |
+| **A (Texto)** | **MMLU-Pro** (`300`) | **`66,33%`** (`199/300`) | `Qwen3.5-9B: 82,5%` |
+| **A (Texto)** | **GPQA-Diamond** (`198`) | **`51,52%`** (`102/198`) | `Qwen3.5-9B: 81,7%` · `Qwen3.8-27B: 89,2%` |
+| **A (Texto)** | **SuperGPQA** (`200`) | **`39,50%`** (`79/200`) | `Qwen3.5-9B: 58,2%` |
+| **A (Texto)** | **IFBench** (`300`, strict / loose) | **`38,00%`** *(loose `41,33%`)* | `Qwen3.5-9B: 64,5%` · `Qwen3.8-27B: 79,5%` |
+| **A (Texto)** | **AIME-2026** (`30`) | **`36,67%`** (`11/30`) | — |
+| **A (Texto)** | **typed-decisions** (`200` / `1000` campos) | **`24,70%`** *(exact record `0,5%`)* | — |
+| **B (Math/Code/Ctx)** | **GSM8K** (`500`) | **`94,20%`** 🏆 (`471/500`) | — *(salto vs `58–80%` no v1.0)* |
+| **B (Math/Code/Ctx)** | **RULER-4K-64K** (`32`) | **`81,25%`** (`26/32`) | `16K/32K/56K = 100%`, `4K = 25%` (anomalia harness) |
+| **B (Math/Code/Ctx)** | **MATH-500** (`500`) | **`67,60%`** (`338/500`) | — |
+| **B (Math/Code/Ctx)** | **Global-PIQA** (`300`, 6 idiomas) | **`66,67%`** (`200/300`) | `Qwen3.5-9B: 83,2%` |
+| **B (Math/Code/Ctx)** | **GraphWalks** (`100`, F1) | **`36,11%`** | — |
+| **B (Math/Code/Ctx)** | **LiveCodeBench-v6** (`100`) | **`32,00%`** (`32/100`) | `Qwen3.5-9B: 65,6%` · `Qwen3.8-27B: 90,3%` |
+| **B (Math/Code/Ctx)** | **LongBench-v2** (`71`) | **`22,54%`** (`16/71`) | `Qwen3.5-9B: 55,2%` |
+| **C (Visão)** | **MathVista-mini** (`300`) | **`76,33%`** 🏆 (`229/300`) | **`GPT-5-Nano: 71,5%`** · **`Gemini-2.5-Flash-Lite: 72,8%`** · `Qwen3.5-9B: 85,7%` |
+| **C (Visão)** | **MMMU-Pro** (`300`) | **`52,00%`** (`156/300`) | `Qwen3.5-9B: 70,1%` |
+| **C (Visão)** | **MMMU** (`300`) | **`50,00%`** (`150/300`) | `Qwen3.5-9B: 78,4%` |
+| **C (Visão)** | **MathVision** (`304`) | **`31,25%`** (`95/304`) | `Qwen3.5-9B: 78,9%` · `Qwen3.8-27B: 90,0%` |
+| **D (OCR/Doc)** | **OCRBench** (`300`) | **`81,00%`** 🏆 (`243/300`) | **`GPT-5-Nano: 75,3%`** · `Gemini-2.5-Flash-Lite: 82,5%` · `Qwen3.5-9B: 89,2%` |
+| **D (OCR/Doc)** | **AI2D** (`300`) | **`69,67%`** (`209/300`) | `GPT-5-Nano: 81,9%` · `Qwen3.5-9B: 90,2%` |
+| **D (OCR/Doc)** | **HallusionBench** (`200`) | **`43,00%`** (`86/200`) | `GPT-5-Nano: 58,4%` · `Qwen3.5-9B: 69,3%` |
+| **C/D (Limitações)** | **RealWorldQA / MMStar / olmOCR-bench / ExtractBench-short** | **Não concl. / Pulado / `0%`** | `RealWorldQA` & `MMStar`: OOM de RAM (`SIGKILL`); `olmOCR-bench`: `0/0` conflito schema `datasets`; `ExtractBench-short`: `0/2661` exact-match JSON rígido sem gramática |
+
+> **Referência histórica (`Lumina-2-9B v1.0`, `Q4 vs Q4` na `L40S`, `5,209 GiB` VRAM):** `val_ppl = 7,5748`, `DocVQA 85,0%`, `ChartQA 82,5%`, `ARC-C 49,0%`, `RULER 64K/128K/256K = 100% / 100% / 100%` (`0/100` recusas), vencendo `Ornith-1.5-9B-Q4` (`1–0`, `ARC-C p=0,041`) e `Qwen3.5-9B-Q4` (`2–0`, `ARC-C p=0,035`, `GSM8K p<1e-7`). Detalhes completos em [`VALIDATION.md`](VALIDATION.md).
+
+---
+
+## 🔭 Próximo Ciclo — `Lumina 3` (`6B–12B`, Eficiência Extrema + Multimodal)
+
+O fechamento honesto do `Lumina-2-9B v2.0` definiu o roteiro de engenharia e pesquisa do **`Lumina 3`**:
+1. **O que manter:** backbone híbrido linear+global (`3:1`) de crescimento mínimo de VRAM em contexto longo, exportação `F16` + `imatrix` (`Q8/Q5/Q4/IQ3`), pós-treino verificado conciso (estilo Onda 3b `OPD + Darwin-RSI` que levou `GSM8K` a `94,2%` e `MathVista-mini`/`OCRBench` acima de `GPT-5-Nano`), e alinhamento limpo (`0/100` recusas).
+2. **Gaps a atacar no `Lumina 3`:** (i) **RLVR multi-verificador** (código executável para `LiveCodeBench`, verificador programático para `IFEval/IFBench`, JSON schema estrito para `typed-decisions/ExtractBench`, matemática+visão); (ii) **orçamento adaptativo de `<think>`** (*adaptive thinking budget*) para eliminar tanto o *overthinking* da Onda 3 quanto o *underthinking* em `GPQA/MathVision/LongBench-v2`; (iii) **decodificação restrita por gramática (GBNF/Pāṇini)** no runtime; (iv) **dados visuais contrastivos** contra alucinação (`HallusionBench`) e resolução dinâmica para diagramas (`AI2D`); (v) **MTP validado de ponta a ponta** no `llama.cpp` / `lumina-rs`.
+3. **Estratégia de doador ("pesquisar e esperar para ver"):** manter a arquitetura/tooling prontos e monitorar a próxima geração de doadores abertos **`6B–12B`** — em particular um eventual **`Qwen 4 / Qwen 4 VL / Qwen 4 9B`** (ou equivalentes abertos híbridos/MLA/MoE fino) — exigindo **Gate de Onda 0** no mesmo Ringue simétrico antes de comprometer orçamento de treino. Detalhes completos em [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
 
 ---
 
@@ -51,7 +98,7 @@ O **`Lumina-1-4B v2`** (`4,071B` parâmetros, **Stages 1–3 concluídos e conge
 
 ---
 
-## 🧠 Arquitetura & Tecnologias Validadas para o `Lumina 2`
+## 🧠 Arquitetura & Tecnologias Validadas (`Lumina 1 → Lumina 2 → Lumina 3`)
 
 | Componente | Onde Está | Resultado Validado |
 |---|---|---|
@@ -87,7 +134,7 @@ Veja o inventário completo (incluindo experimentos **descartados empiricamente*
 └── docs/
     ├── README.md                              # Índice da documentação
     ├── LUMINA_MASTER_ROADMAP.md               # Roteiro oficial Lumina 1 → Lumina 2 → Nano Lumina
-    ├── LUMINA_TECH_STACK.md                   # Stack consolidado (Produção, Lumina 2 e Descartados)
+    ├── LUMINA_TECH_STACK.md                   # Stack consolidado (Lumina 2, Lumina 1, Plano Lumina 3 e Descartados)
     ├── results/                               # Relatórios completos por campanha (C0015–C018)
     ├── technical/                             # Guias técnicos de energia/VRAM e TTT
     └── archive/                               # Planos antigos, runbooks dos Ciclos 1–5 e discussões
