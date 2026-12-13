@@ -324,11 +324,11 @@ def run_mtp_ab_bench(
         "--temp",
         "0",
         "--no-display-prompt",
-        "-no-cnv",
-        "-st",
         "-p",
         prompt,
     ]
+    if Path(llama_cli_bin).name == "llama-cli":
+        cmd.extend(["-no-cnv", "-st"])
     if mtp_enabled:
         cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(draft_n_max)])
     else:

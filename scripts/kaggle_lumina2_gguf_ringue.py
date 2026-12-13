@@ -72,14 +72,13 @@ def _find_cuda_driver_lib() -> str | None:
     return None
 
 
-def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path, Path, Path]:
+def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path, Path, Path | None]:
     if not llama_dir.exists():
         run_cmd(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp.git", str(llama_dir)])
     bench_bin = llama_dir / "build" / "bin" / "llama-bench"
     quant_bin = llama_dir / "build" / "bin" / "llama-quantize"
     imatrix_bin = llama_dir / "build" / "bin" / "llama-imatrix"
-    cli_bin = llama_dir / "build" / "bin" / "llama-cli"
-    if not all(p.is_file() for p in (bench_bin, quant_bin, imatrix_bin, cli_bin)):
+    if not all(p.is_file() for p in (bench_bin, quant_bin, imatrix_bin)):
         driver_lib = _find_cuda_driver_lib()
         stub_dir = WORK_ROOT / "cuda_stub"
         stub_dir.mkdir(parents=True, exist_ok=True)
@@ -116,11 +115,35 @@ def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path, Path, Path]:
         run_cmd(
             [
                 "cmake", "--build", "build", "--config", "Release",
-                "--target", "llama-bench", "llama-quantize", "llama-imatrix", "llama-cli",
+                "--target", "llama-bench", "llama-quantize", "llama-imatrix",
                 "-j", "3",
             ],
             cwd=llama_dir,
         )
+
+    # Detect non-interactive completion target (llama-completion in modern llama.cpp, fallback llama-cli)
+    cli_bin: Path | None = None
+    help_targets = subprocess.run(
+        ["cmake", "--build", "build", "--target", "help"],
+        cwd=str(llama_dir),
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    for cand in ("llama-completion", "llama-cli"):
+        if cand in help_targets:
+            res = subprocess.run(
+                ["cmake", "--build", "build", "--config", "Release", "--target", cand, "-j", "3"],
+                cwd=str(llama_dir),
+                check=False,
+            )
+            p = llama_dir / "build" / "bin" / cand
+            if res.returncode == 0 and p.is_file():
+                cli_bin = p
+                print(f"[CMake] Built MTP A/B binary: {cli_bin}", flush=True)
+                break
+    if cli_bin is None:
+        print("[CMake] Warning: neither llama-completion nor llama-cli available; MTP A/B will be skipped.", flush=True)
     return bench_bin, quant_bin, imatrix_bin, cli_bin
 
 
@@ -273,25 +296,28 @@ def main() -> None:
     )
 
     # 3. MTP Speculative Decoding A/B Benchmark (MTP ON vs MTP OFF with NVML)
-    print("\n=== [3/4] Running MTP ON vs MTP OFF Physical A/B (llama-cli + NVML) ===", flush=True)
+    print("\n=== [3/4] Running MTP ON vs MTP OFF Physical A/B (NVML) ===", flush=True)
     mtp_ab_results: list[dict[str, object]] = []
-    for q in ["Q8_0", "Q4_K_M"]:
-        for mtp_on in (False, True):
-            res = harness.run_mtp_ab_bench(
-                llama_cli_bin=str(cli_bin),
-                model_label=MODEL_PREFIX,
-                quant=q,
-                gguf_path=lumina_ggufs[q],
-                mtp_enabled=mtp_on,
-                n_predict=256,
-                draft_n_max=6,
-            )
-            mtp_ab_results.append(res)
-            print(
-                f"  [MTP A/B] {q} mtp={mtp_on}: tg={res.get('tg_tok_s')} tok/s | "
-                f"accept={res.get('mtp_accept_pct')}% | mJ/tok={res.get('mj_per_tok')} | skip={res.get('skipped_reason')}",
-                flush=True,
-            )
+    if cli_bin is not None:
+        for q in ["Q8_0", "Q4_K_M"]:
+            for mtp_on in (False, True):
+                res = harness.run_mtp_ab_bench(
+                    llama_cli_bin=str(cli_bin),
+                    model_label=MODEL_PREFIX,
+                    quant=q,
+                    gguf_path=lumina_ggufs[q],
+                    mtp_enabled=mtp_on,
+                    n_predict=256,
+                    draft_n_max=6,
+                )
+                mtp_ab_results.append(res)
+                print(
+                    f"  [MTP A/B] {q} mtp={mtp_on}: tg={res.get('tg_tok_s')} tok/s | "
+                    f"accept={res.get('mtp_accept_pct')}% | mJ/tok={res.get('mj_per_tok')} | skip={res.get('skipped_reason')}",
+                    flush=True,
+                )
+    else:
+        print("  [Skip] No llama-completion / llama-cli binary available.", flush=True)
 
     # 4. Run Unified Physical Ringue (Multi-GPU NVML on 2x T4)
     print("\n=== [4/4] Running Unified Physical Ringue (llama-bench + Multi-GPU NVML) ===", flush=True)
