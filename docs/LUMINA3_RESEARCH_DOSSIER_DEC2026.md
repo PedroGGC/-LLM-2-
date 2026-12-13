@@ -90,3 +90,10 @@
 | **H-L3.3** | **`ResiSight` leve corta prefill visual mantendo detalhe fino.** | Comparar `100%` vs `25%` tokens visuais em `OCRBench`, `MathVista` e imagens reais. | **`≥2×` prefill visual mais rápido** com queda **`≤1,0 pp`**. |
 | **H-L3.4** | **`MTP` nativo validado no `llama-server` + `imatrix` 4-domínios + `KV-INT8`** entrega speedup real multiplicativo com H-L3.1. | Gate Onda 0: Ringue NVML `MTP ON vs OFF` em `Q8_0` e `Q4_K_M` na `2× T4`. | **`≥1,35×` `tok/s`** e **`≥25%` menos `mJ/tok`** com `100%` paridade (`temp=0`). |
 | **H-L3.5** | ***Selective-OPD* curto do `Qwen4-35B-A3B`** (só PT-BR, uso real, `0/100` uncensored e JSON/GBNF) sem tocar no raciocínio longo evita *Thinking Collapse*. | A/B vs OPD longo medindo razão difícil/fácil de tokens + `0/100` recusas + `IFBench`/`typed-decisions`. | **`0/100` recusas**, razão difícil/fácil **`≥3,0×`** e **`+10 pp`** em `IFBench`/`typed-decisions`. |
+
+---
+
+## 5. Regra Oficial de Ringue & Tabelas (`Lumina 3`)
+
+- **Ringue Principal (entre modelos):** sempre em **`F16` puro (sem quantização)** para o `Lumina 3` e todos os competidores, com **1 métrica por coluna** (sem células empilhadas com `/`).
+- **Tabela de Quantizações (exclusiva do `Lumina 3`):** tabela separada comparando apenas o próprio `Lumina 3` entre `F16`, `Q8_0`, `Q6_K`, `Q5_K_M` e `Q4_K_M` para mostrar o que se ganha/perde em VRAM, velocidade, energia e qualidade.

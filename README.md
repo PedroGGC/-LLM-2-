@@ -16,19 +16,25 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 
 ### Ringue Físico NVML (`Kaggle 2× Tesla T4`, `sm_75`, `llama-bench` `pp=512 / tg=128`)
 
-| Modelo | Quant | `d=0` `tg` (`tok/s`) | `d=0` `mJ/tok` | `d=0` VRAM | `d=16K` `tg` (`tok/s`) | `d=16K` `mJ/tok` | `d=16K` VRAM | `d=16K` `EDP` (J·s/tok²) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| **`Lumina-2-9B v2.0`** | **`Q4_K_M`** | **`42,19`** 🏆 | **`1968,0`** 🏆 | `6,66 GiB` | **`38,70`** 🏆 | **`3055,0`** 🏆 | `7,28 GiB` | **`0,0789`** 🏆 |
-| **`Lumina-2-9B v2.0`** | `Q5_K_M` | `38,22` | `2150,2` | `7,29 GiB` | `35,28` | `3375,9` | `7,92 GiB` | `0,0957` |
-| **`Lumina-2-9B v2.0`** | `IQ3_M` | `34,95` | `2799,1` | **`5,65 GiB`** 🏆 | `32,84` | `3693,7` | **`6,28 GiB`** 🏆 | `0,1125` |
-| **`Lumina-2-9B v2.0`** | `Q8_0` | `29,19` | `2661,2` | `9,76 GiB` | `27,44` | `4302,1` | `10,39 GiB` | `0,1568` |
-| **`Lumina-2-9B v2.0`** | `F16` | `16,78` *(pp `1438`)* | `5587,6` | `16,74 GiB` | `16,21` *(pp `1042`)* | `6991,4` | `17,36 GiB` | `0,4313` |
-| `Lumina-2-9B v1.0` | `Q4_K_M` | `41,19` | `1988,6` | `6,66 GiB` | `37,94` | `3195,6` | `7,28 GiB` | `0,0842` |
-| `Qwen3.5-9B` | `Q4_K_M` | `41,17` | `2682,5` | `6,65 GiB` | `37,47` | `3183,6` | `7,27 GiB` | `0,0850` |
-| `Gemma-4-12B-it` | `Q4_K_M` | `28,85` | `3089,8` | `8,68 GiB` | `26,27` | `4554,6` | `9,37 GiB` | `0,1734` |
-| `Gemma-4-12B-it` | `Q8_0` | `18,74` | `5875,1` | `13,83 GiB` | `17,56` | `6739,2` | `14,52 GiB` | `0,3838` |
+#### Sem Quantização (`F16` / `BF16` — comparação limpa de arquitetura)
 
-- **Destaques físicos:** em `16K`, `Lumina-2-9B v2.0 Q4_K_M` é **`1,47×` mais rápido**, consome **`−32,9%` energia** e tem **`2,20×` melhor EDP** que `Gemma-4-12B-it Q4_K_M` (e **`1,56×` / `−36,2%` / `2,45×` EDP** em `Q8_0`), crescendo apenas **`+640 MiB` (`+0,625 GiB`)** de VRAM entre `0` e `16K`. Exportar `F16` em vez de `BF16` entregou **`5,38×`** de prefill na `T4` (`1438` vs `268 tok/s`). *(Nota: `Q6_K` está publicado no HF mas não foi incluído na matriz `llama-bench` do Ringue.)*
+| Modelo | Formato | `d=0` Prefill (`tok/s`) | `d=0` Decode (`tok/s`) | `d=0` Energia (`mJ/tok`) | `d=0` VRAM | `d=16K` Decode (`tok/s`) | `d=16K` Energia (`mJ/tok`) | `d=16K` VRAM | `d=16K` `EDP` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Lumina-2-9B v2.0`** | `F16` | **`1438,44`** 🏆 | **`16,78`** 🏆 | `5587,6` | **`16,74 GiB`** 🏆 | **`16,21`** 🏆 | **`6991,4`** 🏆 | **`17,36 GiB`** 🏆 | **`0,4313`** 🏆 |
+| `Lumina-2-9B v1.0` | `F16` | `1426,59` | `16,66` | **`4229,9`** 🏆 | `16,74 GiB` | `16,11` | `7088,8` | `17,36 GiB` | `0,4400` |
+| `Qwen3.5-9B` | `BF16` | `267,60` | `16,65` | `4595,2` | `17,07 GiB` | `16,07` | `7518,4` | `17,69 GiB` | `0,4679` |
+
+#### Guia de Quantizações do `Lumina-2-9B v2.0` (`F16` → `IQ3_M`)
+
+| Formato | Tam. (`GiB`) | `d=0` Decode (`tok/s`) | `d=0` Energia (`mJ/tok`) | `d=0` VRAM | `d=16K` Decode (`tok/s`) | `d=16K` Energia (`mJ/tok`) | `d=16K` VRAM | `d=16K` `EDP` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`F16`** *(sem quant)* | `17,14` | `16,78` | `5587,6` | `16,74 GiB` | `16,21` | `6991,4` | `17,36 GiB` | `0,4313` |
+| **`Q8_0`** | `9,11` | `29,19` | `2661,2` | `9,76 GiB` | `27,44` | `4302,1` | `10,39 GiB` | `0,1568` |
+| **`Q5_K_M`** | `6,21` | `38,22` | `2150,2` | `7,29 GiB` | `35,28` | `3375,9` | `7,92 GiB` | `0,0957` |
+| **`Q4_K_M`** *(recomendado)* | `5,43` | **`42,19`** 🏆 | **`1968,0`** 🏆 | `6,66 GiB` | **`38,70`** 🏆 | **`3055,0`** 🏆 | `7,28 GiB` | **`0,0789`** 🏆 |
+| `IQ3_M` *(descartado no L3)* | `4,26` | `34,95` | `2799,1` | **`5,65 GiB`** 🏆 | `32,84` | `3693,7` | **`6,28 GiB`** 🏆 | `0,1125` |
+
+- **Destaques físicos:** em `16K`, `Lumina-2-9B v2.0 Q4_K_M` é **`1,47×` mais rápido**, consome **`−32,9%` energia** e tem **`2,20×` melhor EDP** que `Gemma-4-12B-it Q4_K_M` (e **`1,56×` / `−36,2%` / `2,45×` EDP** em `Q8_0`; tabela completa com rivais quantizados em [`VALIDATION.md`](VALIDATION.md)), crescendo apenas **`+640 MiB` (`+0,625 GiB`)** de VRAM entre `0` e `16K`. Exportar `F16` em vez de `BF16` entregou **`5,38×`** de prefill na `T4` (`1438` vs `268 tok/s`). *(Nota: `Q6_K` está publicado no HF mas não foi incluído na matriz `llama-bench` do Ringue.)*
 - **Pendência declarada (MTP):** o A/B de *self-speculative MTP* em GGUF (`0/4`) foi **pulado** porque o binário `llama-completion` não suportou `--spec-type`; o speedup MTP em GGUF não foi medido empiricamente.
 
 ### Bateria Completa das 4 Waves (`Lumina-2-9B-v2.0-Q8_0` + `mmproj-F16`, `2× T4`, `mtp=False`)
@@ -73,7 +79,7 @@ O fechamento honesto do `Lumina-2-9B v2.0` + a varredura de fronteira de dezembr
    - **Sem *Thinking Collapse* (`arXiv:2612.17319`):** **`StratEdit`** (`2612.04220`, `<0,3%` pesos sem RL, `−57%` tokens) + **`MinRSI`** (`2612.07676`, LoRA `r=32` + `Dr. GRPO`) + **`ARG`** (`2612.11646`) + **`ErrorBook-RSI`** (`2612.16674`, zero regressão).
    - **Visão de alta fidelidade:** replay visual contínuo (`30%`) com **`DreamRealm`** (`2611.06433`, `+8,4 pp` em `HallusionBench`) + **`GEM-MM`** (`2611.20016`) + **`ResiSight`** (`2612.16368`, compressão de tokens visuais).
    - **Inferência prática:** **`MTP` validado no `llama-server`** + `imatrix` (`F16` / `Q8_0` / `Q6_K` / `Q5_K_M` / `Q4_K_M`, sem `IQ3_M`) + `KV-INT8` + GBNF.
-3. **Portão Rígido de Vitória:** (a) `0/100` recusas re-auditado no release final, (b) empatar ou superar a base oficial em Visão + Uso Real + STEM, (c) **`≥1,5×` menos `Joules/tarefa`** medidos em GPU real. Detalhes em [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md) e [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
+3. **Portão Rígido de Vitória & Protocolo de Ringue:** (a) `0/100` recusas re-auditado no release final, (b) empatar ou superar a base oficial em Visão + Uso Real + STEM, (c) **`≥1,5×` menos `Joules/tarefa`** medidos em GPU real, (d) **Ringue Principal 100% em `F16` puro (sem quantização)** entre modelos + tabela separada de quantizações (`F16 → Q4_K_M`) exclusiva do `Lumina 3`. Detalhes em [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md) e [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
 
 ---
 
