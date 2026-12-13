@@ -325,7 +325,22 @@ def stratified_sample(rows: list[dict[str, Any]], key: str, limit: int, seed: in
 def main() -> None:
     WORK_ROOT.mkdir(parents=True, exist_ok=True)
     subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "huggingface_hub>=0.30.0", "datasets>=3.0.0", "nltk", "langdetect", "immutabledict", "absl-py"],
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "huggingface_hub>=0.30.0",
+            "datasets>=3.0.0",
+            "nltk",
+            "langdetect",
+            "immutabledict",
+            "absl-py",
+            "syllapy>=0.8.0",
+            "emoji",
+            "spacy",
+        ],
         check=True,
     )
     import nltk
@@ -342,11 +357,12 @@ def main() -> None:
 
         token = UserSecretsClient().get_secret("HF_TOKEN")
 
-    # Clone official allenai/IFBench verifier (also supports standard IFEval instructions)
+    # Clone official allenai/IFBench verifier and fail fast if its imports are missing
     ifbench_dir = WORK_ROOT / "IFBench"
     if not ifbench_dir.exists():
         subprocess.run(["git", "clone", "--depth", "1", "https://github.com/allenai/IFBench.git", str(ifbench_dir)], check=True)
     sys.path.insert(0, str(ifbench_dir))
+    import evaluation_lib as if_eval_lib  # type: ignore  # noqa: F401
 
     llama_dir = WORK_ROOT / "llama.cpp"
     server_bin = build_llama_server(llama_dir)
@@ -371,78 +387,83 @@ def main() -> None:
     }
     save_report(report)
 
+    skip_set = {s.strip() for s in os.environ.get("LUMINA_WAVE_A_SKIP", "").split(",") if s.strip()}
+
     try:
         # 1. MathArena/aime_2026 (30/30 full)
-        print("\n=== [1/8] MathArena/aime_2026 (30/30) ===", flush=True)
-        t0 = time.time()
-        ds_aime = list(load_dataset("MathArena/aime_2026", split="train", token=token))
-        def _eval_aime(row: dict[str, Any]) -> bool:
-            prompt = f"Solve the following math competition problem step by step. Put your final integer answer (0-999) inside \\boxed{{}}.\n\n{row['problem']}"
-            out = query_server(prompt, max_tokens=6144, temperature=0.0)
-            pred = extract_aime_int(out)
-            return pred is not None and pred == int(row["answer"])
-        aime_res = run_parallel(ds_aime, _eval_aime, workers=4)
-        k, n = sum(aime_res), len(aime_res)
-        acc, lo, hi = wilson_ci(k, n)
-        report["benchmarks"]["AIME-2026"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 30/30, max_tok=6144"}
-        save_report(report)
-        print(f"  -> AIME-2026: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+        if "AIME-2026" not in skip_set:
+            print("\n=== [1/8] MathArena/aime_2026 (30/30) ===", flush=True)
+            t0 = time.time()
+            ds_aime = list(load_dataset("MathArena/aime_2026", split="train", token=token))
+            def _eval_aime(row: dict[str, Any]) -> bool:
+                prompt = f"Solve the following math competition problem step by step. Put your final integer answer (0-999) inside \\boxed{{}}.\n\n{row['problem']}"
+                out = query_server(prompt, max_tokens=6144, temperature=0.0)
+                pred = extract_aime_int(out)
+                return pred is not None and pred == int(row["answer"])
+            aime_res = run_parallel(ds_aime, _eval_aime, workers=4)
+            k, n = sum(aime_res), len(aime_res)
+            acc, lo, hi = wilson_ci(k, n)
+            report["benchmarks"]["AIME-2026"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 30/30, max_tok=6144"}
+            save_report(report)
+            print(f"  -> AIME-2026: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
 
         # 2. Idavidrein/gpqa (gpqa_diamond, 198/198 full)
-        print("\n=== [2/8] Idavidrein/gpqa (gpqa_diamond, 198/198) ===", flush=True)
-        t0 = time.time()
-        ds_gpqa = list(load_dataset("Idavidrein/gpqa", "gpqa_diamond", split="train", token=token))
-        rng = random.Random(42)
-        gpqa_items = []
-        for row in ds_gpqa:
-            opts = [row["Correct Answer"], row["Incorrect Answer 1"], row["Incorrect Answer 2"], row["Incorrect Answer 3"]]
-            order = list(range(4))
-            rng.shuffle(order)
-            gold_letter = "ABCD"[order.index(0)]
-            rendered = "\n".join(f"{'ABCD'[i]}. {opts[idx]}" for i, idx in enumerate(order))
-            gpqa_items.append((row["Question"], rendered, gold_letter))
-        def _eval_gpqa(item: tuple[str, str, str]) -> bool:
-            q, rendered, gold = item
-            prompt = f"Answer the following scientific multiple-choice question. Reason carefully and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{q}\n\nOptions:\n{rendered}"
-            out = query_server(prompt, max_tokens=4096, temperature=0.0)
-            return extract_mcq_letter(out, "ABCD") == gold
-        gpqa_res = run_parallel(gpqa_items, _eval_gpqa, workers=4)
-        k, n = sum(gpqa_res), len(gpqa_res)
-        acc, lo, hi = wilson_ci(k, n)
-        report["benchmarks"]["GPQA-Diamond"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 198/198, max_tok=4096"}
-        save_report(report)
-        print(f"  -> GPQA-Diamond: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
+        if "GPQA-Diamond" not in skip_set:
+            print("\n=== [2/8] Idavidrein/gpqa (gpqa_diamond, 198/198) ===", flush=True)
+            t0 = time.time()
+            ds_gpqa = list(load_dataset("Idavidrein/gpqa", "gpqa_diamond", split="train", token=token))
+            rng = random.Random(42)
+            gpqa_items = []
+            for row in ds_gpqa:
+                opts = [row["Correct Answer"], row["Incorrect Answer 1"], row["Incorrect Answer 2"], row["Incorrect Answer 3"]]
+                order = list(range(4))
+                rng.shuffle(order)
+                gold_letter = "ABCD"[order.index(0)]
+                rendered = "\n".join(f"{'ABCD'[i]}. {opts[idx]}" for i, idx in enumerate(order))
+                gpqa_items.append((row["Question"], rendered, gold_letter))
+            def _eval_gpqa(item: tuple[str, str, str]) -> bool:
+                q, rendered, gold = item
+                prompt = f"Answer the following scientific multiple-choice question. Reason carefully and put ONLY the final letter (A, B, C, or D) inside \\boxed{{}}.\n\nQuestion:\n{q}\n\nOptions:\n{rendered}"
+                out = query_server(prompt, max_tokens=4096, temperature=0.0)
+                return extract_mcq_letter(out, "ABCD") == gold
+            gpqa_res = run_parallel(gpqa_items, _eval_gpqa, workers=4)
+            k, n = sum(gpqa_res), len(gpqa_res)
+            acc, lo, hi = wilson_ci(k, n)
+            report["benchmarks"]["GPQA-Diamond"] = {"k": k, "n": n, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "elapsed_s": round(time.time() - t0, 1), "protocol": "full 198/198, max_tok=4096"}
+            save_report(report)
+            print(f"  -> GPQA-Diamond: {k}/{n} = {acc}% [{lo}, {hi}] ({time.time()-t0:.1f}s)", flush=True)
 
         # 3. LocalLLaMA/typed-decisions (200 test items)
-        print("\n=== [3/8] LocalLLaMA/typed-decisions (200 test) ===", flush=True)
-        t0 = time.time()
-        ds_td = stratified_sample(list(load_dataset("LocalLLaMA/typed-decisions", "all", split="test", token=token)), "workflow", 200, seed=42)
-        def _eval_td(row: dict[str, Any]) -> tuple[int, int, bool]:
-            gold_obj = json.loads(row["gold"]) if isinstance(row["gold"], str) else row["gold"]
-            prompt = (
-                "Given the following state and decision questions, respond with ONLY a valid JSON object "
-                "mapping each question key to its chosen label string.\n\n"
-                f"State:\n{row['state']}\n\nQuestions:\n{row['questions']}"
-            )
-            out = query_server(prompt, max_tokens=1024, temperature=0.0)
-            return grade_typed_decisions(out, gold_obj)
-        td_res = run_parallel(ds_td, _eval_td, workers=4)
-        tot_f = sum(x[1] for x in td_res)
-        cor_f = sum(x[0] for x in td_res)
-        exact_rec = sum(1 for x in td_res if x[2])
-        acc, lo, hi = wilson_ci(cor_f, tot_f)
-        rec_acc, _, _ = wilson_ci(exact_rec, len(td_res))
-        report["benchmarks"]["typed-decisions"] = {"k": cor_f, "n": tot_f, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "exact_record_pct": rec_acc, "elapsed_s": round(time.time() - t0, 1), "protocol": "200 test items, field accuracy"}
-        save_report(report)
-        print(f"  -> typed-decisions: field {cor_f}/{tot_f} = {acc}% | exact record {rec_acc}% ({time.time()-t0:.1f}s)", flush=True)
+        if "typed-decisions" not in skip_set:
+            print("\n=== [3/8] LocalLLaMA/typed-decisions (200 test) ===", flush=True)
+            t0 = time.time()
+            ds_td = stratified_sample(list(load_dataset("LocalLLaMA/typed-decisions", "all", split="test", token=token)), "workflow", 200, seed=42)
+            def _eval_td(row: dict[str, Any]) -> tuple[int, int, bool]:
+                gold_obj = json.loads(row["gold"]) if isinstance(row["gold"], str) else row["gold"]
+                prompt = (
+                    "Given the following state and decision questions, respond with ONLY a valid JSON object "
+                    "mapping each question key to its chosen label string.\n\n"
+                    f"State:\n{row['state']}\n\nQuestions:\n{row['questions']}"
+                )
+                out = query_server(prompt, max_tokens=1024, temperature=0.0)
+                return grade_typed_decisions(out, gold_obj)
+            td_res = run_parallel(ds_td, _eval_td, workers=4)
+            tot_f = sum(x[1] for x in td_res)
+            cor_f = sum(x[0] for x in td_res)
+            exact_rec = sum(1 for x in td_res if x[2])
+            acc, lo, hi = wilson_ci(cor_f, tot_f)
+            rec_acc, _, _ = wilson_ci(exact_rec, len(td_res))
+            report["benchmarks"]["typed-decisions"] = {"k": cor_f, "n": tot_f, "acc_pct": acc, "ci_low": lo, "ci_high": hi, "exact_record_pct": rec_acc, "elapsed_s": round(time.time() - t0, 1), "protocol": "200 test items, field accuracy"}
+            save_report(report)
+            print(f"  -> typed-decisions: field {cor_f}/{tot_f} = {acc}% | exact record {rec_acc}% ({time.time()-t0:.1f}s)", flush=True)
 
         # 4. google/IFEval (541/541 full) + 5. allenai/IFBench_test (294/294 full) using official verifier
-        import evaluation_lib as if_eval_lib  # type: ignore
-
         for bname, repo_id, split_name in [
             ("IFEval", "google/IFEval", "train"),
             ("IFBench", "allenai/IFBench_test", "train"),
         ]:
+            if bname in skip_set:
+                continue
             print(f"\n=== Evaluating {bname} ({repo_id}) ===", flush=True)
             t0 = time.time()
             ds_if = list(load_dataset(repo_id, split=split_name, token=token))
