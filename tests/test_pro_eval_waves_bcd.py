@@ -49,3 +49,21 @@ def test_wave_d_ocr_yesno_olmocr_and_extractbench() -> None:
     assert wd.grade_olmocr_row("Clean page body", {"type": "absent", "text": "Page 42 Header"})
     hits, total = wd.grade_extractbench_json('```json\n{"a": true, "b": {"x": 10}}\n```', '{"a": true, "b": {"x": 10, "y": "ok"}}')
     assert (hits, total) == (2, 3)
+
+
+def test_dual_server_round_robin(monkeypatch) -> None:
+    import lumina2_pro_eval_wave_a as wa
+
+    monkeypatch.setattr(
+        wa,
+        "SERVER_URLS",
+        ["http://127.0.0.1:8080/v1/chat/completions", "http://127.0.0.1:8081/v1/chat/completions"],
+    )
+    monkeypatch.setattr(wa, "_RR_IDX", 0)
+    seq = [wa._next_server_url() for _ in range(4)]
+    assert seq == [
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "http://127.0.0.1:8081/v1/chat/completions",
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "http://127.0.0.1:8081/v1/chat/completions",
+    ]

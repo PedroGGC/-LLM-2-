@@ -147,8 +147,8 @@ def main() -> None:
     gguf_path = hf_hub_download(repo_id=GGUF_REPO, filename=GGUF_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
     mmproj_path = hf_hub_download(repo_id=GGUF_REPO, filename=MMPROJ_FILE, local_dir=str(WORK_ROOT / "models"), token=token)
 
-    server_proc, server_log = wa.start_llama_server(
-        server_bin, gguf_path, WORK_ROOT / "server_vision_d.log", ctx_size=16384, n_parallel=4, mmproj_path=mmproj_path, use_mtp=USE_MTP
+    servers = wa.start_dual_llama_servers(
+        server_bin, gguf_path, WORK_ROOT / "server_vision_d.log", ctx_size=8192, n_parallel_per_gpu=2, mmproj_path=mmproj_path, use_mtp=USE_MTP
     )
     report: dict[str, Any] = {
         "model": f"{GGUF_REPO}/{GGUF_FILE} + {MMPROJ_FILE}",
@@ -264,9 +264,7 @@ def main() -> None:
         save_report(report)
         print(f"  -> ExtractBench-short: {tot_hits}/{tot_fields} fields = {acc}% [{lo}, {hi}]", flush=True)
     finally:
-        server_proc.terminate()
-        server_proc.wait(timeout=15)
-        server_log.close()
+        wa.stop_llama_servers(servers)
 
     print("\n=== WAVE D SUMMARY TABLE ===")
     print("| Benchmark | Lumina-2-9B v2.0 (Q8_0) | Qwen3.5-9B | Qwen3.8-27B |")

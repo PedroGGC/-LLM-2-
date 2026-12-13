@@ -23,6 +23,7 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -35,6 +36,9 @@ GGUF_FILE = os.environ.get("LUMINA_GGUF_FILE", "Lumina-2-9B-v2.0-Q8_0.gguf")
 MMPROJ_FILE = os.environ.get("LUMINA_MMPROJ_FILE", "mmproj-Lumina-2-9B-v2.0-F16.gguf")
 USE_MTP = os.environ.get("LUMINA_USE_MTP", "0").lower() in ("1", "true", "yes")
 SERVER_URL = "http://127.0.0.1:8080/v1/chat/completions"
+SERVER_URLS: list[str] = [SERVER_URL]
+_RR_LOCK = threading.Lock()
+_RR_IDX = 0
 
 QWEN_REF_SCORES: dict[str, dict[str, float | None]] = {
     "MMLU-Pro": {"Qwen3.5-9B": 82.5, "Qwen3.8-27B": None},
@@ -216,6 +220,15 @@ def build_llama_server(llama_dir: Path) -> Path:
     return server_bin
 
 
+def _next_server_url() -> str:
+    global _RR_IDX
+    with _RR_LOCK:
+        urls = SERVER_URLS or [SERVER_URL]
+        url = urls[_RR_IDX % len(urls)]
+        _RR_IDX += 1
+        return url
+
+
 def query_server_messages(messages: list[dict[str, Any]], max_tokens: int = 2048, temperature: float = 0.0) -> str:
     payload = json.dumps(
         {
@@ -226,7 +239,7 @@ def query_server_messages(messages: list[dict[str, Any]], max_tokens: int = 2048
             "top_p": 0.95,
         }
     ).encode("utf-8")
-    req = urllib.request.Request(SERVER_URL, data=payload, headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(_next_server_url(), data=payload, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     msg = data["choices"][0]["message"]
@@ -252,6 +265,8 @@ def start_llama_server(
     n_parallel: int = 2,
     mmproj_path: str | None = None,
     use_mtp: bool = False,
+    port: int = 8080,
+    cuda_device: str | None = None,
 ) -> tuple[subprocess.Popen[Any], Any]:
     cmd = [
         str(server_bin),
@@ -260,28 +275,96 @@ def start_llama_server(
         "-fa", "on",
         "-c", str(ctx_size),
         "-np", str(n_parallel),
-        "--port", "8080",
+        "--port", str(port),
         "--host", "127.0.0.1",
     ]
     if mmproj_path:
         cmd.extend(["--mmproj", mmproj_path])
     if use_mtp:
         cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
-    print(f"=== Starting llama-server: {' '.join(cmd)} ===", flush=True)
+    env = os.environ.copy()
+    if cuda_device is not None:
+        env["CUDA_VISIBLE_DEVICES"] = str(cuda_device)
+    print(f"=== Starting llama-server (GPU={cuda_device or 'all'} :{port}): {' '.join(cmd)} ===", flush=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_f = open(log_path, "w", encoding="utf-8")
-    proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT)
+    proc = subprocess.Popen(cmd, stdout=log_f, stderr=subprocess.STDOUT, env=env)
     for _ in range(150):
         try:
-            with urllib.request.urlopen("http://127.0.0.1:8080/health", timeout=2) as r:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
                 if r.status == 200:
-                    print("[Server OK] llama-server is healthy on :8080", flush=True)
+                    print(f"[Server OK] llama-server is healthy on :{port} (GPU={cuda_device or 'all'})", flush=True)
                     return proc, log_f
         except Exception:
             time.sleep(2)
     proc.terminate()
     log_f.close()
-    raise RuntimeError("llama-server failed to become healthy within 300s")
+    raise RuntimeError(f"llama-server on :{port} failed to become healthy within 300s")
+
+
+def start_dual_llama_servers(
+    server_bin: Path,
+    gguf_path: str,
+    log_prefix: Path,
+    *,
+    ctx_size: int = 8192,
+    n_parallel_per_gpu: int = 2,
+    mmproj_path: str | None = None,
+    use_mtp: bool = False,
+) -> list[tuple[subprocess.Popen[Any], Any]]:
+    """Launch 2 independent single-GPU llama-server instances (GPU 0 :8080 + GPU 1 :8081) for data-parallel throughput."""
+    global SERVER_URLS
+    servers: list[tuple[subprocess.Popen[Any], Any]] = []
+    urls: list[str] = []
+    for gpu_idx, port in ((0, 8080), (1, 8081)):
+        try:
+            srv = start_llama_server(
+                server_bin,
+                gguf_path,
+                log_prefix.with_name(f"{log_prefix.stem}_gpu{gpu_idx}.log"),
+                ctx_size=ctx_size,
+                n_parallel=n_parallel_per_gpu,
+                mmproj_path=mmproj_path,
+                use_mtp=use_mtp,
+                port=port,
+                cuda_device=str(gpu_idx),
+            )
+            servers.append(srv)
+            urls.append(f"http://127.0.0.1:{port}/v1/chat/completions")
+        except Exception as exc:
+            if gpu_idx == 0:
+                # Fallback to single multi-GPU split server if 1-GPU load fails
+                print(f"[Warn] GPU 0 single-device launch failed ({exc}); falling back to tensor-split server.", flush=True)
+                srv = start_llama_server(
+                    server_bin,
+                    gguf_path,
+                    log_prefix,
+                    ctx_size=ctx_size * 2,
+                    n_parallel=n_parallel_per_gpu * 2,
+                    mmproj_path=mmproj_path,
+                    use_mtp=use_mtp,
+                    port=8080,
+                )
+                servers = [srv]
+                urls = ["http://127.0.0.1:8080/v1/chat/completions"]
+                break
+            print(f"[Warn] GPU 1 server unavailable ({exc}); continuing on GPU 0 only.", flush=True)
+    SERVER_URLS = urls
+    print(f"[DataParallel] Active llama-server endpoints: {SERVER_URLS}", flush=True)
+    return servers
+
+
+def stop_llama_servers(servers: list[tuple[subprocess.Popen[Any], Any]]) -> None:
+    for proc, log_f in servers:
+        try:
+            proc.terminate()
+            proc.wait(timeout=15)
+        except Exception:
+            pass
+        try:
+            log_f.close()
+        except Exception:
+            pass
 
 
 def run_parallel(items: list[Any], fn: Any, workers: int = 4) -> list[Any]:
