@@ -10,9 +10,9 @@ Laboratório Python/PyTorch de pesquisa e engenharia em modelos de linguagem hí
 
 O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas** medidas na Onda 4 sobre `v1.0` — não re-auditadas pós-Onda 3b) encerra oficialmente a geração **Lumina 2**. Construído sobre a arquitetura híbrida **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT), combina o treino contínuo `Muon` da Onda 2 (`v1.0`, que também dispõe dos sidecars PyTorch opcionais `Engram v2`, `MLAfication c_KV=512` e `TEAL 40%`, não ativos no GGUF) com o pós-treino final da **Onda 3b (`Colab L4`)**: **OPD** (`280` passos, `2` épocas, `230.302` tokens, `loss 0,9644 → 0,0522`) + **Darwin-RSI** (`58/60` = `96,7%` soluções verificadas concisas).
 
-### Artefatos Oficiais no Hugging Face
-- **BF16 + Sidecar MTP:** [`Lennister/Lumina-2-9B-v2.0`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0) (**`775` chaves no índice** = `760` base + `15` em `mtp_head.safetensors`, `19,33 GB`).
-- **GGUF + `imatrix` + Multimodal:** [`Lennister/Lumina-2-9B-v2.0-GGUF`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0-GGUF) (`F16` `18,41 GB`, `Q8_0` `9,79 GB`, `Q6_K` `7,56 GB`, `Q5_K_M` `6,67 GB`, `Q4_K_M` `5,83 GB`, `IQ3_M` `4,58 GB`, `mmproj-F16` `0,92 GB`, `.imatrix`).
+### Artefatos Oficiais no Hugging Face *(Públicos)*
+- **BF16 + Sidecar MTP:** [`Lennister/Lumina-2-9B-v2.0`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0) (**`775` chaves no índice** = `760` base + `15` em `mtp_head.safetensors`, `19,33 GB`, público).
+- **GGUF + `imatrix` + Multimodal:** [`Lennister/Lumina-2-9B-v2.0-GGUF`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0-GGUF) (`F16` `18,41 GB`, `Q8_0` `9,79 GB`, `Q6_K` `7,56 GB`, `Q5_K_M` `6,67 GB`, `Q4_K_M` `5,83 GB`, `IQ3_M` `4,58 GB`, `mmproj-F16` `0,92 GB`, `.imatrix`, público).
 
 ### Ringue Físico NVML (`Kaggle 2× Tesla T4`, `sm_75`, `llama-bench` `pp=512 / tg=128`)
 
@@ -67,10 +67,13 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 
 ## 🔭 Próximo Ciclo — `Lumina 3` (`6B–12B`, Eficiência Extrema + Multimodal)
 
-O fechamento honesto do `Lumina-2-9B v2.0` definiu o roteiro de engenharia e pesquisa do **`Lumina 3`**:
-1. **O que manter:** backbone híbrido linear+global (`3:1`) de crescimento mínimo de VRAM em contexto longo, exportação `F16` + `imatrix` (`Q8/Q5/Q4/IQ3`), pós-treino verificado conciso (estilo Onda 3b `OPD + Darwin-RSI` que levou `GSM8K` a `94,2%` e `MathVista-mini`/`OCRBench` acima de `GPT-5-Nano`), e alinhamento limpo (`0/100` recusas verificadas na Onda 4 — re-auditar em cada release do `Lumina 3`).
-2. **Gaps a atacar no `Lumina 3`:** (i) **RLVR multi-verificador** (código executável para `LiveCodeBench`, verificador programático para `IFEval/IFBench`, JSON schema estrito para `typed-decisions/ExtractBench`, matemática+visão); (ii) **orçamento adaptativo de `<think>`** (*adaptive thinking budget*) para eliminar tanto o *overthinking* da Onda 3 quanto o *underthinking* em `GPQA/MathVision/LongBench-v2`; (iii) **decodificação restrita por gramática (GBNF/Pāṇini)** no runtime; (iv) **dados visuais contrastivos** contra alucinação (`HallusionBench`) e resolução dinâmica para diagramas (`AI2D`); (v) **MTP validado de ponta a ponta** no `llama.cpp` / `lumina-rs`.
-3. **Estratégia de doador ("pesquisar e esperar para ver"):** manter a arquitetura/tooling prontos e monitorar a próxima geração de doadores abertos **`6B–12B`** — em particular um eventual **`Qwen 4 / Qwen 4 VL / Qwen 4 9B`** (ou equivalentes abertos híbridos/MLA/MoE fino) — exigindo **Gate de Onda 0** no mesmo Ringue simétrico antes de comprometer orçamento de treino. Detalhes completos em [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
+O fechamento honesto do `Lumina-2-9B v2.0` + a varredura de fronteira de dezembro/2026 (`Artificial Analysis` + `arXiv`/`HF Papers`) definiram o contrato oficial do **`Lumina 3`** (dossiê completo em [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md)):
+1. **Base & Teacher:** aguardar um eventual **`Qwen 4` `6B–12B`** (nativamente multimodal + PLE em RAM + `MTP`), com **Plano B** na melhor base `6B–12B` *mainline* `llama.cpp` (hoje **`Qwen/Qwen3.5-9B` oficial**, #1 multimodal `≤12B` no Artificial Analysis) + Teacher **`Qwen/Qwen4-35B-A3B`** (`3B` ativos).
+2. **Alavancas de Eficiência & Inteligência (Mix `30%` Visão / `30%` PT-BR + Uso Real + Uncensored / `20%` Código-RLVR / `20%` STEM-Math):**
+   - **Sem *Thinking Collapse* (`arXiv:2612.17319`):** **`StratEdit`** (`2612.04220`, `<0,3%` pesos sem RL, `−57%` tokens) + **`MinRSI`** (`2612.07676`, LoRA `r=32` + `Dr. GRPO`) + **`ARG`** (`2612.11646`) + **`ErrorBook-RSI`** (`2612.16674`, zero regressão).
+   - **Visão de alta fidelidade:** replay visual contínuo (`30%`) com **`DreamRealm`** (`2611.06433`, `+8,4 pp` em `HallusionBench`) + **`GEM-MM`** (`2611.20016`) + **`ResiSight`** (`2612.16368`, compressão de tokens visuais).
+   - **Inferência prática:** **`MTP` validado no `llama-server`** + `imatrix` (`F16` / `Q8_0` / `Q6_K` / `Q5_K_M` / `Q4_K_M`, sem `IQ3_M`) + `KV-INT8` + GBNF.
+3. **Portão Rígido de Vitória:** (a) `0/100` recusas re-auditado no release final, (b) empatar ou superar a base oficial em Visão + Uso Real + STEM, (c) **`≥1,5×` menos `Joules/tarefa`** medidos em GPU real. Detalhes em [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md) e [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
 
 ---
 
