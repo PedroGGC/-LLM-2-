@@ -369,6 +369,7 @@ def convert_and_quantize_lumina(
     model_prefix: str = "Lumina-2-9B-v2.0",
     include_mtp: bool = True,
     imatrix_path: str | None = None,
+    min_base_gib: float = 0.0,
 ) -> dict[str, str]:
     """Convert HF model to base GGUF (f16/bf16, with optional MTP) + mmproj, then quantize requested profiles."""
     out = Path(out_dir)
@@ -380,12 +381,18 @@ def convert_and_quantize_lumina(
 
     if not base_gguf.is_file():
         cmd = ["python", str(convert_script), hf_dir, "--outfile", str(base_gguf), "--outtype", base_outtype]
-        # Pass --mtp if supported by this llama.cpp revision (qwen35 maps mtp.* -> nextn.*).
-        if include_mtp:
+        # llama.cpp exports MTP/NextN tensors inline by default; `--mtp` is MTP-only!
+        if not include_mtp:
             help_out = subprocess.run(["python", str(convert_script), "--help"], capture_output=True, text=True, check=False).stdout
-            if "--mtp" in help_out:
-                cmd.append("--mtp")
+            if "--no-mtp" in help_out:
+                cmd.append("--no-mtp")
         subprocess.run(cmd, check=True)
+    if min_base_gib > 0.0:
+        actual_gib = base_gguf.stat().st_size / (1024**3)
+        if actual_gib < min_base_gib:
+            raise RuntimeError(
+                f"Base GGUF {base_gguf.name} is unexpectedly small ({actual_gib:.2f} GiB < {min_base_gib:.2f} GiB); aborting."
+            )
     if not mmproj_gguf.is_file():
         res = subprocess.run(
             ["python", str(convert_script), hf_dir, "--mmproj", "--outfile", str(mmproj_gguf), "--outtype", "f16"],

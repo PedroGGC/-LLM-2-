@@ -249,6 +249,7 @@ def main() -> None:
         base_outtype="f16",
         model_prefix=MODEL_PREFIX,
         include_mtp=True,
+        min_base_gib=12.0,
     )
     # Free HF safetensors immediately to keep Kaggle disk clean
     shutil.rmtree(lumina_hf_dir, ignore_errors=True)

@@ -50,3 +50,34 @@ def test_missing_gguf_skips_honestly_and_saves_incremental_report(tmp_path: Path
     assert loaded["entries"][0]["model_label"] == "Lumina-2-9B-v1.0"
     md = harness.format_markdown_table([entry])
     assert "Lumina-2-9B-v1.0" in md and "SKIP:" in md
+
+
+def test_convert_and_quantize_never_passes_mtp_only_and_checks_min_size(tmp_path: Path, monkeypatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        if "--help" in cmd:
+            return type("R", (), {"returncode": 0, "stdout": "--mtp --no-mtp"})()
+        if "--outfile" in cmd:
+            out_file = Path(cmd[cmd.index("--outfile") + 1])
+            out_file.write_bytes(b"0" * 1024)
+        return type("R", (), {"returncode": 0, "stdout": ""})()
+
+    monkeypatch.setattr(harness.subprocess, "run", fake_run)
+    try:
+        harness.convert_and_quantize_lumina(
+            hf_dir=str(tmp_path / "hf"),
+            llama_cpp_dir=str(tmp_path / "llama"),
+            out_dir=str(tmp_path / "out"),
+            quants=["F16"],
+            include_mtp=True,
+            min_base_gib=12.0,
+        )
+        assert False, "Expected RuntimeError for tiny base GGUF"
+    except RuntimeError as exc:
+        assert "unexpectedly small" in str(exc)
+
+    base_cmd = calls[0]
+    assert "--mtp" not in base_cmd
+    assert "--no-mtp" not in base_cmd
