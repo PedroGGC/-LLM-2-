@@ -119,15 +119,31 @@ class MorphoSwiGLUMLP(nn.Module):
         return self.down(F.silu(self.gate(x)) * self.up(x))
 
 
+class MorphoDASCAMLP(nn.Module):
+    def __init__(self, banks: dict[str, MorphoChebyBank], z: float, hidden_dim: int) -> None:
+        super().__init__()
+        self.b1 = MorphoChebyLinear(banks["gate"], z)
+        self.b2 = MorphoChebyLinear(banks["up"], z)
+        self.norm = RMSNormFP32(hidden_dim)
+        self.down = MorphoChebyLinear(banks["down"], z)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = F.silu(self.b1(x)) * F.silu(self.b2(x))
+        return self.down(self.norm(h))
+
+
 class LabBlock(nn.Module):
     def __init__(self, dim: int, hidden_dim: int, n_heads: int, variant: str, *, banks: dict[str, MorphoChebyBank] | None, z: float) -> None:
         super().__init__()
         self.n1 = RMSNormFP32(dim)
         self.attn = CausalSelfAttn(dim, n_heads, banks=banks, z=z)
         self.n2 = RMSNormFP32(dim)
-        if variant.startswith("morpho_cheby"):
+        if variant == "morpho_cheby_k2_dasca":
             assert banks is not None
-            self.mlp: nn.Module = MorphoSwiGLUMLP(banks, z)
+            self.mlp: nn.Module = MorphoDASCAMLP(banks, z, hidden_dim)
+        elif variant.startswith("morpho_cheby"):
+            assert banks is not None
+            self.mlp = MorphoSwiGLUMLP(banks, z)
         elif variant == "dasca_rmsnorm":
             self.mlp = DASCAMLP(dim, hidden_dim)
         elif variant == "astrocytic_slow_tau64":
@@ -153,7 +169,8 @@ class ByteLM(nn.Module):
         nn.init.normal_(self.pos_emb.weight, mean=0.0, std=0.02)
         banks: dict[str, MorphoChebyBank] | None = None
         if variant.startswith("morpho_cheby_k"):
-            order = int(variant.split("_k")[-1])
+            m_ord = re.search(r"_k(\d+)", variant)
+            order = int(m_ord.group(1)) if m_ord else 2
             banks = nn.ModuleDict(
                 {
                     "qkv": MorphoChebyBank(dim, 3 * dim, order=order),
@@ -220,7 +237,7 @@ def load_wikitext_bytes(smoke: bool = False) -> tuple[torch.Tensor, torch.Tensor
     return tr, va
 
 
-def run_track_a(device: torch.device, smoke: bool = False) -> dict[str, Any]:
+def run_track_a(device: torch.device, smoke: bool = False, variants_override: list[str] | None = None) -> dict[str, Any]:
     print("\n=== TRACK A: Morpho-Cheby + DASCA + Slow Astrocytic Sparsity ===", flush=True)
     tr_bytes, va_bytes = load_wikitext_bytes(smoke=smoke)
     dim = 64 if smoke else 384
@@ -233,7 +250,7 @@ def run_track_a(device: torch.device, smoke: bool = False) -> dict[str, Any]:
     eval_batches = 2 if smoke else 40
     use_amp = device.type == "cuda"
 
-    variants = [
+    variants = variants_override or [
         "dense_swiglu",
         "morpho_cheby_k2",
         "morpho_cheby_k3",
@@ -874,9 +891,9 @@ def run_track_d(report: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {"llama_cpp_rev": str(bins["rev"])}
 
     # Start Q8_0 server for D1 (Quenching) and D3 (Kauffman KPR)
-    port = wa.PORT
+    port = 8080
     srv_log = WORK_ROOT / "llama_server_q8.log"
-    proc = wa.start_llama_server(server_bin, str(q8_path), srv_log, ctx_size=8192, n_parallel=1)
+    proc, log_f = wa.start_llama_server(server_bin, str(q8_path), srv_log, ctx_size=8192, n_parallel=1, port=port)
     try:
         out["d1_think_quenching"] = _run_d1_think_quenching(port, gh)
         report["track_d"] = out
@@ -891,6 +908,10 @@ def run_track_d(report: dict[str, Any]) -> dict[str, Any]:
             proc.wait(timeout=10)
         except Exception:
             proc.kill()
+        try:
+            log_f.close()
+        except Exception:
+            pass
 
     # D2: H-Aut 3 MTP K-Sweep (K=0, 2, 4, 6) on Q4_K_M and Q8_0
     print("\n--- Track D2: MTP K-Sweep (K=0,2,4,6) on Q4_K_M & Q8_0 ---", flush=True)
@@ -920,18 +941,40 @@ def run_track_d(report: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> None:
+    global OUT_REPORT
     parser = argparse.ArgumentParser()
     parser.add_argument("--smoke-cpu", action="store_true", help="Fast CPU dry-run of Tracks A & B")
+    parser.add_argument("--lab1b", action="store_true", help="Run Lab 1B only: Bonus Morpho-Cheby K=2 + DASCA & Track D")
     args = parser.parse_args()
+
+    if args.lab1b:
+        OUT_REPORT = Path("/kaggle/working/principia_lumina_lab1b_report.json")
 
     device = torch.device("cpu" if args.smoke_cpu else ("cuda" if torch.cuda.is_available() else "cpu"))
     report: dict[str, Any] = {
-        "suite": "principia_lumina_lab1",
+        "suite": "principia_lumina_lab1b" if args.lab1b else "principia_lumina_lab1",
         "device": str(device),
         "gpu_name": torch.cuda.get_device_name(0) if device.type == "cuda" else None,
         "gpu_count": torch.cuda.device_count() if device.type == "cuda" else 0,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+
+    if args.lab1b:
+        report["track_a_bonus_morpho_dasca"] = run_track_a(
+            device, smoke=args.smoke_cpu, variants_override=["morpho_cheby_k2_dasca"]
+        )
+        if args.smoke_cpu:
+            print("\n[SMOKE CPU LAB1B OK]", json.dumps(report, indent=2), flush=True)
+            return
+        save_json_atomic(OUT_REPORT, report)
+        try:
+            report["track_d"] = run_track_d(report)
+        except Exception as e:
+            report["track_d"] = {"error": f"{type(e).__name__}: {e}"}
+        report["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        save_json_atomic(OUT_REPORT, report)
+        print(f"\n[DONE] Saved report to {OUT_REPORT}", flush=True)
+        return
 
     report["track_a_morpho_dasca_astro"] = run_track_a(device, smoke=args.smoke_cpu)
     if not args.smoke_cpu:
