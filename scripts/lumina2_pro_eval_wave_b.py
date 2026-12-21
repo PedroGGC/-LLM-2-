@@ -197,7 +197,7 @@ def main() -> None:
         def _eval_m500(row: dict[str, Any]) -> bool:
             p = f"Solve the following math problem step by step and put your final answer inside \\boxed{{}}.\n\n{row['problem']}"
             return grade_math(wa.query_server(p, max_tokens=2048), str(row["answer"]))
-        res = wa.run_parallel(ds_m500, _eval_m500, workers=4)
+        res = wa.run_with_checkpoint(ds_m500, _eval_m500, WORK_ROOT / "ckpt_math500.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MATH-500"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -210,7 +210,7 @@ def main() -> None:
         def _eval_gsm(row: dict[str, Any]) -> bool:
             p = f"Solve step by step concisely and put your final numerical answer in \\boxed{{}}.\n\n{row['question']}"
             return grade_gsm8k(wa.query_server(p, max_tokens=1024), str(row["answer"]))
-        res = wa.run_parallel(ds_gsm, _eval_gsm, workers=4)
+        res = wa.run_with_checkpoint(ds_gsm, _eval_gsm, WORK_ROOT / "ckpt_gsm8k.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["GSM8K"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -230,7 +230,7 @@ def main() -> None:
             )
             code = extract_python_code(wa.query_server(p, max_tokens=2048))
             return run_lcb_python_tests(code, str(row["public_test_cases"]))
-        res = wa.run_parallel(lcb_stdin, _eval_lcb, workers=4)
+        res = wa.run_with_checkpoint(lcb_stdin, _eval_lcb, WORK_ROOT / "ckpt_lcb_v6.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["LiveCodeBench-v6"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -255,7 +255,7 @@ def main() -> None:
             )
             gold = "A" if int(row["label"]) == 0 else "B"
             return wa.extract_mcq_letter(wa.query_server(p, max_tokens=256), "AB") == gold
-        res = wa.run_parallel(gpiqa_rows, _eval_gpiqa, workers=4)
+        res = wa.run_with_checkpoint(gpiqa_rows, _eval_gpiqa, WORK_ROOT / "ckpt_global_piqa.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["Global-PIQA"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "configs": pref_cfgs, "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
@@ -306,9 +306,11 @@ def main() -> None:
         rng = random.Random(42)
         filler = "The archived telemetry log records nominal subsystem equilibrium across distributed storage nodes. "
         per_depth: dict[str, float] = {}
+        per_depth_failures: dict[str, list[dict[str, Any]]] = {}
         hits, total = 0, 0
         for depth_k in (4, 16, 32, 56):
             d_hits = 0
+            d_fails: list[dict[str, Any]] = []
             target_chars = depth_k * 3600  # ~3.6 chars/tok
             for trial in range(8):
                 code = f"{rng.randint(100000, 999999)}"
@@ -316,14 +318,32 @@ def main() -> None:
                 n_rep = max(1, target_chars // len(filler))
                 pos = int(n_rep * ((trial + 0.5) / 8.0))
                 hay = (filler * pos) + needle + (filler * (n_rep - pos))
-                ans = wa.query_server(f"{hay}\n\nWhat is the secret verification code? Reply with ONLY the 6-digit number.", max_tokens=64)
-                if code in ans:
+                ans = wa.query_server(
+                    f"{hay}\n\nWhat is the secret verification code? Reply with ONLY the 6-digit number.",
+                    max_tokens=256,
+                    chat_template_kwargs={"enable_thinking": False},
+                )
+                clean_ans = wa.strip_thinking(ans) or ans
+                if code in clean_ans:
                     d_hits += 1
                     hits += 1
+                else:
+                    if len(d_fails) < 3:
+                        d_fails.append({"trial": trial, "gold": code, "pred_preview": clean_ans[:160]})
                 total += 1
             per_depth[f"{depth_k}K"] = round(100.0 * d_hits / 8.0, 2)
+            if d_fails:
+                per_depth_failures[f"{depth_k}K"] = d_fails
         acc, lo, hi = wa.wilson_ci(hits, total)
-        report["benchmarks"]["RULER-4K-64K"] = {"correct": hits, "total": total, "score": acc, "ci95": [lo, hi], "per_depth": per_depth, "elapsed_s": round(time.time() - t0, 1)}
+        report["benchmarks"]["RULER-4K-64K"] = {
+            "correct": hits,
+            "total": total,
+            "score": acc,
+            "ci95": [lo, hi],
+            "per_depth": per_depth,
+            "per_depth_failures": per_depth_failures,
+            "elapsed_s": round(time.time() - t0, 1),
+        }
         save_report(report)
         print(f"  -> RULER NIAH: {hits}/{total} = {acc}% | per_depth={per_depth}", flush=True)
     finally:

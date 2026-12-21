@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import gc
 import io
 import json
 import os
@@ -58,13 +59,25 @@ def pil_to_data_url(img: Any, max_side: int = 1280) -> str:
     return f"data:image/jpeg;base64,{b64}"
 
 
-def query_vision(prompt: str, images: list[Any], max_tokens: int = 1024) -> str:
+def query_vision(
+    prompt: str,
+    images: list[Any],
+    max_tokens: int = 1024,
+    response_format: dict[str, Any] | None = None,
+    chat_template_kwargs: dict[str, Any] | None = None,
+) -> str:
     content: list[dict[str, Any]] = []
     for im in images:
         if im is not None:
             content.append({"type": "image_url", "image_url": {"url": pil_to_data_url(im)}})
     content.append({"type": "text", "text": prompt})
-    return wa.query_server_messages([{"role": "user", "content": content}], max_tokens=max_tokens, temperature=0.0)
+    return wa.query_server_messages(
+        [{"role": "user", "content": content}],
+        max_tokens=max_tokens,
+        temperature=0.0,
+        response_format=response_format,
+        chat_template_kwargs=chat_template_kwargs,
+    )
 
 
 def parse_options_list(raw: Any) -> list[str]:
@@ -157,36 +170,48 @@ def main() -> None:
             opts = parse_options_list(row.get("options"))
             p, _ = format_mcq_prompt(str(row["question"]), opts) if opts else (f"{row['question']}\nPut your final answer in \\boxed{{}}.", "")
             return grade_short_or_mcq(query_vision(p, imgs, max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(mmmu_rows, _eval_mmmu, workers=4)
+        res = wa.run_with_checkpoint(mmmu_rows, _eval_mmmu, WORK_ROOT / "ckpt_mmmu.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMMU"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> MMMU: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del mmmu_rows
+        gc.collect()
 
         # 2. MMMU-Pro (standard 4 options, 300)
         print("\n=== [2/6] MMMU/MMMU_Pro (300 standard-4) ===", flush=True)
         t0 = time.time()
-        ds_mpro = wa.stratified_sample(list(load_dataset("MMMU/MMMU_Pro", "standard (4 options)", split="test", token=token)), "subject", 300, seed=42)
-        res = wa.run_parallel(ds_mpro, _eval_mmmu, workers=4)
+        raw_mpro = list(load_dataset("MMMU/MMMU_Pro", "standard (4 options)", split="test", token=token))
+        ds_mpro = wa.stratified_sample(raw_mpro, "subject", 300, seed=42)
+        del raw_mpro
+        gc.collect()
+        res = wa.run_with_checkpoint(ds_mpro, _eval_mmmu, WORK_ROOT / "ckpt_mmmu_pro.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMMU-Pro"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> MMMU-Pro: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_mpro
+        gc.collect()
 
         # 3. MathVista (testmini, 300)
         print("\n=== [3/6] AI4Math/MathVista (300 testmini) ===", flush=True)
         t0 = time.time()
-        ds_mvista = wa.stratified_sample(list(load_dataset("AI4Math/MathVista", split="testmini", token=token)), "question_type", 300, seed=42)
+        raw_mvista = list(load_dataset("AI4Math/MathVista", split="testmini", token=token))
+        ds_mvista = wa.stratified_sample(raw_mvista, "question_type", 300, seed=42)
+        del raw_mvista
+        gc.collect()
         def _eval_mvista(row: dict[str, Any]) -> bool:
             opts = parse_options_list(row.get("choices"))
             q = str(row.get("query") or row["question"])
             p = f"{q}\nPut your final answer inside \\boxed{{}}."
             return grade_short_or_mcq(query_vision(p, [row.get("decoded_image")], max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(ds_mvista, _eval_mvista, workers=4)
+        res = wa.run_with_checkpoint(ds_mvista, _eval_mvista, WORK_ROOT / "ckpt_mathvista.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MathVista-mini"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> MathVista-mini: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_mvista
+        gc.collect()
 
         # 4. MathVision (testmini, 304 full)
         print("\n=== [4/6] MathLLMs/MathVision (testmini full) ===", flush=True)
@@ -196,16 +221,18 @@ def main() -> None:
             opts = parse_options_list(row.get("options"))
             p, _ = format_mcq_prompt(str(row["question"]), opts) if opts else (f"{row['question']}\nSolve step by step and put your final answer inside \\boxed{{}}.", "")
             return grade_short_or_mcq(query_vision(p, [row.get("decoded_image")], max_tokens=1024), str(row["answer"]), opts or None)
-        res = wa.run_parallel(ds_mvis, _eval_mvis, workers=4)
+        res = wa.run_with_checkpoint(ds_mvis, _eval_mvis, WORK_ROOT / "ckpt_mathvision.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MathVision"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> MathVision: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_mvis
+        gc.collect()
 
         # 5. RealWorldQA (300)
         print("\n=== [5/6] lmms-lab-encoder/RealWorldQA (300) ===", flush=True)
         t0 = time.time()
-        ds_rw = list(load_dataset("lmms-lab-encoder/RealWorldQA", split="test", token=token))[:300]
+        ds_rw = list(load_dataset("lmms-lab-encoder/RealWorldQA", split="test", token=token).select(range(300)))
         def _eval_rw(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nPut your final concise answer (or option letter) inside \\boxed{{}}."
             gold = str(row["answer"]).strip()
@@ -213,24 +240,31 @@ def main() -> None:
             if len(gold) == 1 and gold.upper() in "ABCD":
                 return wa.extract_mcq_letter(pred, "ABCD") == gold.upper()
             return grade_short_or_mcq(pred, gold)
-        res = wa.run_parallel(ds_rw, _eval_rw, workers=4)
+        res = wa.run_with_checkpoint(ds_rw, _eval_rw, WORK_ROOT / "ckpt_realworldqa.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["RealWorldQA"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> RealWorldQA: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_rw
+        gc.collect()
 
         # 6. MMStar (300 stratified)
         print("\n=== [6/6] Lin-Chen/MMStar (300 val) ===", flush=True)
         t0 = time.time()
-        ds_ms = wa.stratified_sample(list(load_dataset("Lin-Chen/MMStar", "val", split="val", token=token)), "category", 300, seed=42)
+        raw_ms = list(load_dataset("Lin-Chen/MMStar", "val", split="val", token=token))
+        ds_ms = wa.stratified_sample(raw_ms, "category", 300, seed=42)
+        del raw_ms
+        gc.collect()
         def _eval_ms(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nPut ONLY the final option letter (A/B/C/D) inside \\boxed{{}}."
             return wa.extract_mcq_letter(query_vision(p, [row.get("image")], max_tokens=512), "ABCD") == str(row["answer"]).strip().upper()
-        res = wa.run_parallel(ds_ms, _eval_ms, workers=4)
+        res = wa.run_with_checkpoint(ds_ms, _eval_ms, WORK_ROOT / "ckpt_mmstar.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["MMStar"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> MMStar: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_ms
+        gc.collect()
     finally:
         wa.stop_llama_servers(servers)
 

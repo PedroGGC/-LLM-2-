@@ -12,6 +12,7 @@ Saves incremental JSON after every benchmark to /kaggle/working/lumina2_pro_eval
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -109,6 +110,67 @@ def grade_extractbench_json(pred: str, expected_json_str: str) -> tuple[int, int
     return hits, len(gold_flat)
 
 
+def build_extractbench_response_format(schema_raw: Any) -> dict[str, Any]:
+    """Parse ExtractBench data_schema into a llama-server GBNF response_format (json_schema -> json_object fallback)."""
+    schema_obj: Any = schema_raw
+    if isinstance(schema_raw, str):
+        try:
+            schema_obj = json.loads(schema_raw)
+        except Exception:
+            return {"type": "json_object"}
+    if isinstance(schema_obj, dict) and ("properties" in schema_obj or "type" in schema_obj):
+        return {
+            "type": "json_schema",
+            "json_schema": {"name": "extract_bench", "schema": schema_obj},
+        }
+    return {"type": "json_object"}
+
+
+def load_olmocr_rows(
+    splits: list[str],
+    per_split: int = 30,
+    token: str | None = None,
+    cache_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Load allenai/olmOCR-bench JSONL assertions directly via hf_hub_download (avoids datasets schema conflicts)."""
+    from huggingface_hub import HfApi, hf_hub_download
+
+    api = HfApi(token=token)
+    repo_files = [
+        f for f in api.list_repo_files("allenai/olmOCR-bench", repo_type="dataset")
+        if f.endswith(".jsonl")
+    ]
+    rows: list[dict[str, Any]] = []
+    for sp in splits:
+        match = next((f for f in repo_files if Path(f).stem == sp), None)
+        if not match:
+            match = next((f for f in repo_files if sp in f), None)
+        if not match:
+            print(f"  [Warn] olmOCR JSONL not found for split '{sp}' in {repo_files[:10]}", flush=True)
+            continue
+        local_jsonl = hf_hub_download(
+            "allenai/olmOCR-bench",
+            match,
+            repo_type="dataset",
+            local_dir=str(cache_dir) if cache_dir else None,
+            token=token,
+        )
+        count = 0
+        for line in Path(local_jsonl).read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                rec["_split"] = sp
+                rows.append(rec)
+                count += 1
+                if count >= per_split:
+                    break
+            except Exception:
+                continue
+    return rows
+
+
 def render_pdf_pages(pdf_path: str, max_pages: int = 2, scale: float = 1.8) -> list[Any]:
     import pypdfium2 as pdfium  # type: ignore
 
@@ -162,60 +224,68 @@ def main() -> None:
         # 1. echo840/OCRBench (300 stratified)
         print("\n=== [1/5] echo840/OCRBench (300) ===", flush=True)
         t0 = time.time()
-        ds_ocr = wa.stratified_sample(list(load_dataset("echo840/OCRBench", split="test", token=token)), "question_type", 300, seed=42)
+        raw_ocr = list(load_dataset("echo840/OCRBench", split="test", token=token))
+        ds_ocr = wa.stratified_sample(raw_ocr, "question_type", 300, seed=42)
+        del raw_ocr
+        gc.collect()
         def _eval_ocr(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nAnswer concisely with the exact text/value from the image."
             return grade_ocrbench(wc.query_vision(p, [row.get("image")], max_tokens=256), row["answer"])
-        res = wa.run_parallel(ds_ocr, _eval_ocr, workers=4)
+        res = wa.run_with_checkpoint(ds_ocr, _eval_ocr, WORK_ROOT / "ckpt_ocrbench.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["OCRBench"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> OCRBench: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_ocr
+        gc.collect()
 
         # 2. lmms-lab-encoder/ai2d (300)
         print("\n=== [2/5] lmms-lab-encoder/ai2d (300) ===", flush=True)
         t0 = time.time()
-        ds_ai2d = list(load_dataset("lmms-lab-encoder/ai2d", split="test", token=token))[:300]
+        ds_ai2d = list(load_dataset("lmms-lab-encoder/ai2d", split="test", token=token).select(range(300)))
         def _eval_ai2d(row: dict[str, Any]) -> bool:
             opts = wc.parse_options_list(row.get("options"))
             p, letters = wc.format_mcq_prompt(str(row["question"]), opts)
             ans_raw = str(row["answer"]).strip()
             gold = letters[int(ans_raw)] if ans_raw.isdigit() and int(ans_raw) < len(letters) else ans_raw.upper()
             return wa.extract_mcq_letter(wc.query_vision(p, [row.get("image")], max_tokens=512), letters) == gold
-        res = wa.run_parallel(ds_ai2d, _eval_ai2d, workers=4)
+        res = wa.run_with_checkpoint(ds_ai2d, _eval_ai2d, WORK_ROOT / "ckpt_ai2d.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["AI2D"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> AI2D: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_ai2d
+        gc.collect()
 
         # 3. lmms-lab-encoder/HallusionBench (200 image split)
         print("\n=== [3/5] lmms-lab-encoder/HallusionBench (200) ===", flush=True)
         t0 = time.time()
-        ds_hal = wa.stratified_sample(list(load_dataset("lmms-lab-encoder/HallusionBench", split="image", token=token)), "category", 200, seed=42)
+        raw_hal = list(load_dataset("lmms-lab-encoder/HallusionBench", split="image", token=token))
+        ds_hal = wa.stratified_sample(raw_hal, "category", 200, seed=42)
+        del raw_hal
+        gc.collect()
         def _eval_hal(row: dict[str, Any]) -> bool:
             p = f"{row['question']}\nAnswer with ONLY Yes or No."
             return grade_yes_no(wc.query_vision(p, [row.get("image")], max_tokens=128), str(row["gt_answer"]).strip() == "1")
-        res = wa.run_parallel(ds_hal, _eval_hal, workers=4)
+        res = wa.run_with_checkpoint(ds_hal, _eval_hal, WORK_ROOT / "ckpt_hallusion.jsonl", workers=4)
         acc, lo, hi = wa.wilson_ci(sum(res), len(res))
         report["benchmarks"]["HallusionBench"] = {"correct": sum(res), "total": len(res), "score": acc, "ci95": [lo, hi], "elapsed_s": round(time.time() - t0, 1)}
         save_report(report)
         print(f"  -> HallusionBench: {sum(res)}/{len(res)} = {acc}% [{lo}, {hi}]", flush=True)
+        del ds_hal
+        gc.collect()
 
-        # 4. allenai/olmOCR-bench (150 assertions across splits, PDFs rendered via pypdfium2)
+        # 4. allenai/olmOCR-bench (150 assertions across splits, direct JSONL + PDF via pypdfium2)
         print("\n=== [4/5] allenai/olmOCR-bench (150) ===", flush=True)
         t0 = time.time()
         olm_splits = ["arxiv_math", "headers_footers", "long_tiny_text", "multi_column", "old_scans"]
-        olm_rows: list[dict[str, Any]] = []
-        for sp in olm_splits:
-            try:
-                rows = list(load_dataset("allenai/olmOCR-bench", "olmocr-bench", split=sp, token=token))[:30]
-                olm_rows.extend(rows)
-            except Exception as exc:
-                print(f"  [Warn] olmOCR split {sp}: {exc}", flush=True)
+        olm_rows = load_olmocr_rows(olm_splits, per_split=30, token=token, cache_dir=WORK_ROOT / "olm_jsonl")
         ocr_cache: dict[tuple[str, int], str] = {}
         olm_hits = 0
         for row in olm_rows:
-            pdf_rel = f"bench_data/pdfs/{row['pdf']}"
+            pdf_rel = str(row["pdf"])
+            if not pdf_rel.startswith("bench_data/"):
+                pdf_rel = f"bench_data/pdfs/{pdf_rel}"
             page_idx = max(0, int(row.get("page", 1)) - 1)
             cache_key = (pdf_rel, page_idx)
             if cache_key not in ocr_cache:
@@ -230,6 +300,7 @@ def main() -> None:
                         "Transcribe this document page accurately into clean Markdown with LaTeX for math equations.",
                         [im],
                         max_tokens=2048,
+                        chat_template_kwargs={"enable_thinking": False},
                     )
                 except Exception:
                     ocr_cache[cache_key] = ""
@@ -240,8 +311,8 @@ def main() -> None:
         save_report(report)
         print(f"  -> olmOCR-bench: {olm_hits}/{len(olm_rows)} = {acc}% [{lo}, {hi}]", flush=True)
 
-        # 5. llamaindex/ExtractBench (short split, 60 PDFs -> structured JSON)
-        print("\n=== [5/5] llamaindex/ExtractBench (60 short) ===", flush=True)
+        # 5. llamaindex/ExtractBench (short split, 60 PDFs -> structured JSON with GBNF response_format)
+        print("\n=== [5/5] llamaindex/ExtractBench (60 short, GBNF) ===", flush=True)
         t0 = time.time()
         ds_ext = list(load_dataset("llamaindex/ExtractBench", "extract-bench", split="short", token=token))[:60]
         tot_hits, tot_fields = 0, 0
@@ -253,7 +324,13 @@ def main() -> None:
                     "Extract the requested fields from the document image(s) and return ONLY a valid JSON object matching this schema:\n"
                     f"{str(row['data_schema'])[:3000]}"
                 )
-                pred = wc.query_vision(p, imgs, max_tokens=1536)
+                pred = wc.query_vision(
+                    p,
+                    imgs,
+                    max_tokens=1536,
+                    response_format=build_extractbench_response_format(row["data_schema"]),
+                    chat_template_kwargs={"enable_thinking": False},
+                )
                 h, n = grade_extractbench_json(pred, str(row["expected_output"]))
                 tot_hits += h
                 tot_fields += n

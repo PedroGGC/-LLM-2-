@@ -16,6 +16,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -294,6 +295,51 @@ def parse_llama_cli_timings(stderr_and_stdout: str) -> dict[str, float | None]:
     }
 
 
+def detect_mtp_flags(binary_path: str) -> dict[str, Any]:
+    """Probe `--help` of a llama.cpp binary to discover supported MTP / self-speculative flags."""
+    try:
+        proc = subprocess.run([binary_path, "--help"], capture_output=True, text=True, check=False, timeout=20)
+        help_txt = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except Exception as exc:
+        return {"supported": False, "flags_on": [], "flags_off": [], "reason": f"help probe failed: {exc}"}
+
+    # Modern llama.cpp variants: --spec-type (with draft-mtp / mtp / self) or --draft-max / --mtp
+    if "--spec-type" in help_txt:
+        # Pick the best available MTP spec type mentioned in help text
+        spec_val = None
+        for cand in ("draft-mtp", "mtp", "self"):
+            if cand in help_txt:
+                spec_val = cand
+                break
+        if spec_val:
+            flags_on = ["--spec-type", spec_val]
+            if "--spec-draft-n-max" in help_txt:
+                flags_on.extend(["--spec-draft-n-max", "{draft_n_max}"])
+            elif "--draft-max" in help_txt:
+                flags_on.extend(["--draft-max", "{draft_n_max}"])
+            return {
+                "supported": True,
+                "mode": f"spec-type:{spec_val}",
+                "flags_on": flags_on,
+                "flags_off": ["--spec-type", "none"],
+                "reason": None,
+            }
+        return {
+            "supported": False,
+            "mode": None,
+            "flags_on": [],
+            "flags_off": [],
+            "reason": "--spec-type present but no MTP/self-speculative mode listed in --help",
+        }
+    return {
+        "supported": False,
+        "mode": None,
+        "flags_on": [],
+        "flags_off": [],
+        "reason": f"{Path(binary_path).name} has no --spec-type / MTP flag in --help",
+    }
+
+
 def run_mtp_ab_bench(
     llama_cli_bin: str,
     model_label: str,
@@ -309,6 +355,25 @@ def run_mtp_ab_bench(
     path_obj = Path(gguf_path)
     if not path_obj.is_file():
         return {"model_label": model_label, "quant": quant, "mtp_enabled": mtp_enabled, "skipped_reason": "missing gguf"}
+
+    probe = detect_mtp_flags(llama_cli_bin)
+    if mtp_enabled and not probe["supported"]:
+        return {
+            "model_label": model_label,
+            "quant": quant,
+            "mtp_enabled": True,
+            "draft_n_max": draft_n_max,
+            "pp_tok_s": None,
+            "tg_tok_s": None,
+            "mtp_accept_pct": None,
+            "avg_watts": None,
+            "peak_vram_gib": None,
+            "mj_per_tok": None,
+            "edp_js_per_tok2": None,
+            "mtp_probe": probe,
+            "skipped_reason": probe["reason"],
+        }
+
     cmd = [
         llama_cli_bin,
         "-m",
@@ -329,10 +394,9 @@ def run_mtp_ab_bench(
     ]
     if Path(llama_cli_bin).name == "llama-cli":
         cmd.extend(["-no-cnv", "-st"])
-    if mtp_enabled:
-        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(draft_n_max)])
-    else:
-        cmd.extend(["--spec-type", "none"])
+    if probe["supported"]:
+        raw_flags = probe["flags_on"] if mtp_enabled else probe["flags_off"]
+        cmd.extend([f.format(draft_n_max=draft_n_max) for f in raw_flags])
 
     sampler = MultiGPUNVMLSampler(interval_s=0.05)
     sampler.start()
@@ -356,8 +420,138 @@ def run_mtp_ab_bench(
         "peak_vram_gib": phys["peak_vram_gib"],
         "mj_per_tok": mj_per_tok,
         "edp_js_per_tok2": edp,
+        "output_preview": (proc.stdout or "").strip()[:240],
+        "mtp_probe": probe,
         "skipped_reason": None if proc.returncode == 0 else f"rc={proc.returncode}: {combined.strip()[-240:]}",
     }
+
+
+def run_mtp_server_ab(
+    llama_server_bin: str,
+    model_label: str,
+    quant: str,
+    gguf_path: str,
+    *,
+    mtp_enabled: bool,
+    n_predict: int = 256,
+    draft_n_max: int = 6,
+    port: int = 8095,
+    prompt: str = "Explain step by step how attention mechanisms and linear recurrence (Gated DeltaNet) complement each other in a hybrid 9B language model, and derive the KV-cache memory formula.",
+) -> dict[str, Any]:
+    """Measure MTP ON vs OFF via llama-server HTTP timings + MultiGPUNVMLSampler + greedy output capture."""
+    path_obj = Path(gguf_path)
+    if not path_obj.is_file():
+        return {"model_label": model_label, "quant": quant, "mtp_enabled": mtp_enabled, "skipped_reason": "missing gguf"}
+
+    probe = detect_mtp_flags(llama_server_bin)
+    if mtp_enabled and not probe["supported"]:
+        return {
+            "model_label": model_label,
+            "quant": quant,
+            "mtp_enabled": True,
+            "draft_n_max": draft_n_max,
+            "pp_tok_s": None,
+            "tg_tok_s": None,
+            "mtp_accept_pct": None,
+            "avg_watts": None,
+            "peak_vram_gib": None,
+            "mj_per_tok": None,
+            "edp_js_per_tok2": None,
+            "mtp_probe": probe,
+            "skipped_reason": probe["reason"],
+        }
+
+    cmd = [
+        llama_server_bin,
+        "-m", str(path_obj),
+        "-ngl", "999",
+        "-fa", "on",
+        "-c", "4096",
+        "-np", "1",
+        "--port", str(port),
+        "--host", "127.0.0.1",
+    ]
+    if probe["supported"]:
+        raw_flags = probe["flags_on"] if mtp_enabled else probe["flags_off"]
+        cmd.extend([f.format(draft_n_max=draft_n_max) for f in raw_flags])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        healthy = False
+        for _ in range(90):
+            if proc.poll() is not None:
+                break
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                    if r.status == 200:
+                        healthy = True
+                        break
+            except Exception:
+                time.sleep(1.5)
+        if not healthy:
+            proc.terminate()
+            out_tail = (proc.communicate(timeout=10)[0] or "").strip()[-300:]
+            return {
+                "model_label": model_label,
+                "quant": quant,
+                "mtp_enabled": mtp_enabled,
+                "mtp_probe": probe,
+                "skipped_reason": f"llama-server failed to start: {out_tail}",
+            }
+
+        payload = json.dumps(
+            {
+                "model": model_label,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": n_predict,
+                "temperature": 0.0,
+                "seed": 42,
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/chat/completions",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        sampler = MultiGPUNVMLSampler(interval_s=0.05)
+        sampler.start()
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        finally:
+            phys = sampler.stop()
+
+        timings = data.get("timings") or {}
+        pp_s = round(float(timings["prompt_per_second"]), 2) if timings.get("prompt_per_second") else None
+        tg_s = round(float(timings["predicted_per_second"]), 2) if timings.get("predicted_per_second") else None
+        draft_n = timings.get("draft_n")
+        draft_acc = timings.get("draft_n_accepted")
+        acc_pct = round(100.0 * float(draft_acc) / float(draft_n), 2) if draft_n and float(draft_n) > 0 else None
+        mj_per_tok, edp = compute_energy_from_throughput(tg_s, phys["avg_watts"])
+        text_out = (data["choices"][0]["message"].get("content") or "").strip()
+        return {
+            "model_label": model_label,
+            "quant": quant,
+            "mtp_enabled": mtp_enabled,
+            "draft_n_max": draft_n_max if mtp_enabled else 0,
+            "pp_tok_s": pp_s,
+            "tg_tok_s": tg_s,
+            "mtp_accept_pct": acc_pct,
+            "avg_watts": phys["avg_watts"],
+            "peak_vram_gib": phys["peak_vram_gib"],
+            "mj_per_tok": mj_per_tok,
+            "edp_js_per_tok2": edp,
+            "output_text": text_out,
+            "mtp_probe": probe,
+            "skipped_reason": None,
+        }
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=10)
+        except Exception:
+            pass
 
 
 def convert_and_quantize_lumina(

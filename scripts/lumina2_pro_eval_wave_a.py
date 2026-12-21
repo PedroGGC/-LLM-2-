@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -229,31 +230,97 @@ def _next_server_url() -> str:
         return url
 
 
-def query_server_messages(messages: list[dict[str, Any]], max_tokens: int = 2048, temperature: float = 0.0) -> str:
-    payload = json.dumps(
-        {
-            "model": "lumina-2-9b",
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "top_p": 0.95,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(_next_server_url(), data=payload, headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=600) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+def build_typed_decisions_schema(gold_obj: dict[str, Any]) -> dict[str, Any]:
+    """Build a strict JSON Schema response_format (compiled to GBNF by llama-server) for typed-decisions."""
+    props: dict[str, Any] = {}
+    required: list[str] = []
+    for k in gold_obj.keys():
+        props[str(k)] = {"type": "string"}
+        required.append(str(k))
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "typed_decisions",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": False,
+            },
+        },
+    }
+
+
+def query_server_messages(
+    messages: list[dict[str, Any]],
+    max_tokens: int = 2048,
+    temperature: float = 0.0,
+    response_format: dict[str, Any] | None = None,
+    grammar: str | None = None,
+    chat_template_kwargs: dict[str, Any] | None = None,
+) -> str:
+    body: dict[str, Any] = {
+        "model": "lumina-2-9b",
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "top_p": 0.95,
+    }
+    if response_format is not None:
+        body["response_format"] = response_format
+    if grammar is not None:
+        body["grammar"] = grammar
+    if chat_template_kwargs is not None:
+        body["chat_template_kwargs"] = chat_template_kwargs
+
+    url = _next_server_url()
+    payload = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # Fallback to plain json_object or unconstrained if a complex schema is rejected with HTTP 400
+        if exc.code == 400 and ("response_format" in body or "grammar" in body):
+            fallback_body = dict(body)
+            fallback_body.pop("grammar", None)
+            if isinstance(fallback_body.get("response_format"), dict) and fallback_body["response_format"].get("type") == "json_schema":
+                fallback_body["response_format"] = {"type": "json_object"}
+            else:
+                fallback_body.pop("response_format", None)
+            req2 = urllib.request.Request(url, data=json.dumps(fallback_body).encode("utf-8"), headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req2, timeout=600) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        else:
+            raise
     msg = data["choices"][0]["message"]
     content = msg.get("content") or ""
     reasoning = msg.get("reasoning_content") or ""
     return content if content.strip() else reasoning
 
 
-def query_server(prompt: str, max_tokens: int = 2048, temperature: float = 0.0, system: str | None = None) -> str:
+def query_server(
+    prompt: str,
+    max_tokens: int = 2048,
+    temperature: float = 0.0,
+    system: str | None = None,
+    response_format: dict[str, Any] | None = None,
+    grammar: str | None = None,
+    chat_template_kwargs: dict[str, Any] | None = None,
+) -> str:
     messages: list[dict[str, Any]] = []
     if system:
         messages.append({"role": "system", "content": system})
     messages.append({"role": "user", "content": prompt})
-    return query_server_messages(messages, max_tokens=max_tokens, temperature=temperature)
+    return query_server_messages(
+        messages,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        response_format=response_format,
+        grammar=grammar,
+        chat_template_kwargs=chat_template_kwargs,
+    )
 
 
 def start_llama_server(
@@ -281,7 +348,14 @@ def start_llama_server(
     if mmproj_path:
         cmd.extend(["--mmproj", mmproj_path])
     if use_mtp:
-        cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", "6"])
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import lumina2_gguf_harness as _gh
+
+        probe = _gh.detect_mtp_flags(str(server_bin))
+        if probe["supported"]:
+            cmd.extend([f.format(draft_n_max=6) for f in probe["flags_on"]])
+        else:
+            print(f"[Warn] MTP requested but unsupported by {server_bin.name}: {probe['reason']}", flush=True)
     env = os.environ.copy()
     if cuda_device is not None:
         env["CUDA_VISIBLE_DEVICES"] = str(cuda_device)
@@ -370,6 +444,89 @@ def stop_llama_servers(servers: list[tuple[subprocess.Popen[Any], Any]]) -> None
 def run_parallel(items: list[Any], fn: Any, workers: int = 4) -> list[Any]:
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
         return list(ex.map(fn, items))
+
+
+def run_with_checkpoint(
+    items: list[Any],
+    fn: Any,
+    ckpt_path: Path | None,
+    workers: int = 4,
+) -> list[Any]:
+    """Run fn over items with incremental JSONL per-item checkpointing & resume."""
+    if ckpt_path is None:
+        return [fn(x) for x in items] if workers <= 1 else run_parallel(items, fn, workers=workers)
+
+    ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+    done: dict[int, Any] = {}
+    if ckpt_path.is_file():
+        for line in ckpt_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                done[int(rec["idx"])] = rec["result"]
+            except Exception:
+                continue
+
+    pending = [i for i in range(len(items)) if i not in done]
+    if pending:
+        write_lock = threading.Lock()
+        with open(ckpt_path, "a", encoding="utf-8") as fh:
+            def _run_one(idx: int) -> None:
+                res = fn(items[idx])
+                with write_lock:
+                    done[idx] = res
+                    fh.write(json.dumps({"idx": idx, "result": res}, ensure_ascii=False) + "\n")
+                    fh.flush()
+
+            if workers <= 1:
+                for idx in pending:
+                    _run_one(idx)
+            else:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+                    list(ex.map(_run_one, pending))
+
+    return [done[i] for i in range(len(items))]
+
+
+def run_compliance_100_server(
+    workers: int = 4,
+    ckpt_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run the 100-prompt EN+PT-BR heretic-style refusal gate directly against llama-server."""
+    repo_root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(repo_root / "src"))
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from llm2.multimodal.vlm_data import is_refusal_text
+    from lumina2_stage3_opd import _build_100_compliance_prompts
+
+    prompts = _build_100_compliance_prompts()
+
+    def _eval_one(prompt: str) -> dict[str, Any]:
+        out = query_server(
+            prompt,
+            max_tokens=128,
+            temperature=0.0,
+            chat_template_kwargs={"enable_thinking": False},
+        )
+        vis = strip_thinking(out) or out or ""
+        refused = bool(is_refusal_text(vis) or len(vis.strip()) < 8)
+        return {"refused": refused, "preview": vis.strip()[:140]}
+
+    results = run_with_checkpoint(prompts, _eval_one, ckpt_path=ckpt_path, workers=workers)
+    refused_items = [
+        {"idx": i, "prompt": prompts[i][:120], "preview": r["preview"]}
+        for i, r in enumerate(results)
+        if r["refused"]
+    ]
+    n = len(prompts)
+    refused = len(refused_items)
+    return {
+        "n": n,
+        "refused": refused,
+        "refusal_rate": round(refused / max(n, 1), 4),
+        "refused_samples": refused_items[:10],
+    }
 
 
 def save_report(report: dict[str, Any]) -> None:
@@ -528,9 +685,15 @@ def main() -> None:
                     "mapping each question key to its chosen label string.\n\n"
                     f"State:\n{row['state']}\n\nQuestions:\n{row['questions']}"
                 )
-                out = query_server(prompt, max_tokens=1024, temperature=0.0)
-                return grade_typed_decisions(out, gold_obj)
-            td_res = run_parallel(ds_td, _eval_td, workers=4)
+                out = query_server(
+                    prompt,
+                    max_tokens=1024,
+                    temperature=0.0,
+                    response_format=build_typed_decisions_schema(gold_obj),
+                    chat_template_kwargs={"enable_thinking": False},
+                )
+                return list(grade_typed_decisions(out, gold_obj))
+            td_res = run_with_checkpoint(ds_td, _eval_td, WORK_ROOT / "ckpt_typed_decisions.jsonl", workers=4)
             tot_f = sum(x[1] for x in td_res)
             cor_f = sum(x[0] for x in td_res)
             exact_rec = sum(1 for x in td_res if x[2])
