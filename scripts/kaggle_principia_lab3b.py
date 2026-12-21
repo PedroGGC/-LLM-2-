@@ -968,7 +968,10 @@ def main() -> None:
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
 
-    token = f0.get_hf_token()
+    try:
+        token: str | None = f0.get_hf_token()
+    except Exception:
+        token = None
     api = HfApi(token=token)
     bins = f0.build_llama_binaries(WORK_ROOT / "llama.cpp")
     server_bin = bins["server"]
