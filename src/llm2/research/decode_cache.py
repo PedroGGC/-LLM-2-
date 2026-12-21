@@ -8,7 +8,37 @@ from torch.nn import functional as F
 
 from llm2.architectures.context_memory import ContextMemory, ContextState
 from llm2.model import CausalSDPA, TransformerLM
-from llm2.research.recall_worker import state_storage_bytes, sync
+def sync(device):
+    """Synchronize CUDA device if applicable."""
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
+
+
+def state_storage_bytes(obj) -> int:
+    """Recursively count tensor storage bytes in a nested cache/state object."""
+    seen: set[int] = set()
+    total = 0
+
+    def _walk(x):
+        nonlocal total
+        if isinstance(x, torch.Tensor):
+            ptr = x.untyped_storage().data_ptr()
+            if ptr not in seen:
+                seen.add(ptr)
+                total += x.numel() * x.element_size()
+        elif isinstance(x, dict):
+            for v in x.values():
+                _walk(v)
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                _walk(v)
+        elif hasattr(x, "__dict__"):
+            for v in x.__dict__.values():
+                _walk(v)
+
+    _walk(obj)
+    return total
 
 
 @dataclass

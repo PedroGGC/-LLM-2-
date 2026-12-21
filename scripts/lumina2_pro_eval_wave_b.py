@@ -155,10 +155,10 @@ def grade_graphwalks_f1(pred_text: str, answer_nodes: list[str]) -> float:
 
 
 def save_report(report: dict[str, Any]) -> None:
-    OUT_REPORT.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUT_REPORT.with_suffix(".tmp")
-    tmp.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(OUT_REPORT)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import lumina2_gguf_harness as _gh
+
+    _gh.save_json_atomic(OUT_REPORT, report)
 
 
 def main() -> None:

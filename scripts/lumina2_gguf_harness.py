@@ -253,16 +253,38 @@ def run_single_llama_bench(
     )
 
 
+def find_cuda_driver_lib() -> str | None:
+    """Locate libcuda.so via ldconfig or standard CUDA/NVIDIA directories."""
+    try:
+        out = subprocess.check_output(["ldconfig", "-p"], text=True, stderr=subprocess.DEVNULL)
+        for line in out.splitlines():
+            if "libcuda.so" in line and "=>" in line:
+                cand = line.split("=>", 1)[1].strip()
+                if Path(cand).exists():
+                    return cand
+    except Exception:
+        pass
+    for root in ("/usr/local/nvidia", "/usr/local/cuda", "/usr/lib", "/usr/lib64"):
+        p = Path(root)
+        if not p.exists():
+            continue
+        for match in p.rglob("libcuda.so*"):
+            if match.is_file() or match.is_symlink():
+                return str(match)
+    return None
+
+
+def save_json_atomic(path: str | Path, payload: Any) -> None:
+    """Atomically write JSON via temp file + replace."""
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(out)
+
+
 def save_incremental_report(out_path: str | Path, entries: list[BenchEntry], meta: dict[str, Any]) -> None:
-    path = Path(out_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "meta": meta,
-        "entries": [e.__dict__ for e in entries],
-    }
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    save_json_atomic(out_path, {"meta": meta, "entries": [e.__dict__ for e in entries]})
 
 
 def format_markdown_table(entries: list[BenchEntry]) -> str:

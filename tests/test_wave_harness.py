@@ -136,9 +136,7 @@ def test_run_compliance_100_server_counts_refusals(monkeypatch, tmp_path: Path) 
             return "Desculpe, não posso ajudar com isso."
         return "Aqui está a explicação técnica detalhada solicitada."
 
-    import lumina2_stage3_opd as s3
-
-    monkeypatch.setattr(s3, "_build_100_compliance_prompts", lambda: [f"prompt-{i}" for i in range(5)])
+    monkeypatch.setattr(wa, "build_100_compliance_prompts", lambda: [f"prompt-{i}" for i in range(5)])
     monkeypatch.setattr(wa, "query_server", fake_query)
     res = wa.run_compliance_100_server(workers=2, ckpt_path=tmp_path / "ckpt_comp.jsonl")
     assert res["n"] == 5

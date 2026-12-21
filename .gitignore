@@ -21,6 +21,7 @@ venv/
 /artifacts/
 /logs/
 /tmp/
+/scratch/
 .agents/
 events.out.tfevents.*
 *.safetensors

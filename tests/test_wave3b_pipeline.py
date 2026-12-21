@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "archive"))
 
 import lumina2_wave3b_nb1_teacher_cache as nb1
 import lumina2_wave3b_nb2_student_rsi_mtp as nb2

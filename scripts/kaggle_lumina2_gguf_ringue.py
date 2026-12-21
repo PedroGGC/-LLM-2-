@@ -51,25 +51,7 @@ def run_cmd(cmd: list[str], cwd: Path | None = None) -> None:
 
 
 def _find_cuda_driver_lib() -> str | None:
-    # 1. Ask ldconfig first (works on Kaggle /usr/local/nvidia/lib64, Ubuntu, RHEL, etc.)
-    try:
-        out = subprocess.check_output(["ldconfig", "-p"], text=True, stderr=subprocess.DEVNULL)
-        for line in out.splitlines():
-            if "libcuda.so" in line and "=>" in line:
-                cand = line.split("=>", 1)[1].strip()
-                if Path(cand).exists():
-                    return cand
-    except Exception:
-        pass
-    # 2. Fallback filesystem scan in standard CUDA/NVIDIA directories
-    for root in ("/usr/local/nvidia", "/usr/local/cuda", "/usr/lib", "/usr/lib64"):
-        p = Path(root)
-        if not p.exists():
-            continue
-        for match in p.rglob("libcuda.so*"):
-            if match.is_file() or match.is_symlink():
-                return str(match)
-    return None
+    return harness.find_cuda_driver_lib()
 
 
 def build_llama_cpp(llama_dir: Path) -> tuple[Path, Path, Path, Path | None]:

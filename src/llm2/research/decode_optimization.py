@@ -14,7 +14,11 @@ from torch.profiler import ProfilerActivity, profile
 
 from llm2.architectures.context_memory import ContextCellState, ContextState
 from llm2.architectures.fractal_delta import FractalDecode, FractalDeltaState, FractalLevelState
-from llm2.research.recall_worker import sync
+def sync(device):
+    """Synchronize CUDA device if applicable."""
+    dev = torch.device(device) if not isinstance(device, torch.device) else device
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
 
 if __package__:
     from .decode_cache import RecurrentDecode, TransformerDecode
