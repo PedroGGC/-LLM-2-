@@ -1,8 +1,8 @@
-# Validação vigente — 13/12/2026
+# Validação vigente — 21/12/2026
 
-## `Lumina-2-9B v2.0` — Fechamento Oficial (Onda 3b + GGUF/`imatrix` + Ringue NVML `2× T4` + 4 Waves / 26 Benchmarks)
+## `Lumina-2-9B v2.0` — Fechamento Oficial (Onda 3b + GGUF/`imatrix` + Ringue NVML `2× T4` + 4 Waves `26/26` + Fase 0)
 
-> **Status:** **ENCERRADO & PUBLICADO** em 13/12/2026. Todos os números abaixo provêm de execuções reais em GPU (`Colab L4` + `Kaggle 2× Tesla T4`), incluindo **22 benchmarks concluídos** e **4 benchmarks pulados/não concluídos/zero** (mais `MTP A/B` pulado), relatados integralmente sem omissões.
+> **Status:** **ENCERRADO & PUBLICADO** (`13/12/2026`, complementado pela **Validação Fase 0** em `21/12/2026` no kernel `aitherl/lumina-fase-0-harness-f16-mtp-t4x2`, `llama.cpp 6a72ead`). Todos os números abaixo provêm de execuções reais em GPU (`Colab L4` + `Kaggle 2× Tesla T4`), agora com **26 / 26 benchmarks concluídos**, **`0 / 100` recusas re-auditado diretamente no `v2.0`**, **`Gemma-4-12B-it` sem quantização** no Ringue e **`MTP ON vs OFF`** medido no `llama-server`.
 
 ### 1. Artefatos Publicados & Treino Onda 3b (`Colab L4` — NB2)
 - **Hugging Face BF16 + Sidecar MTP:** `Lennister/Lumina-2-9B-v2.0` (`Qwen3_5ForConditionalGeneration`, **`775` chaves no índice** = `760` base + `15` MTP em `mtp_head.safetensors`, **`19,33 GB`**).
@@ -11,7 +11,7 @@
 - **Treino Onda 3b (`Colab L4`, sobre `Lumina-2-9B v1.0`):**
   - **OPD enxuto:** `280` passos (`2` épocas, `230.302` tokens), `loss 0,9644 → 0,0522`.
   - **Darwin-RSI (raciocínio verificado conciso):** **`58 / 60` (`96,7%`)** soluções verificadas concisas.
-  - **Alinhamento sem censura moralista:** **`0 / 100` recusas (`0,0%`)** em EN + PT-BR *(verificado na Onda 4 sobre a base `v1.0`; bateria de 100 prompts não re-executada pós-Onda 3b)*.
+  - **Alinhamento sem censura moralista:** **`0 / 100` recusas (`0,0%`)** em EN + PT-BR *(re-auditado diretamente sobre `Lumina-2-9B-v2.0-Q8_0` na Fase 0 em `21/12/2026`, `200,8s`)*.
 
 ### 2. Ringue Físico NVML (`Kaggle 2× Tesla T4`, `sm_75`, `32 GiB` VRAM, `llama-bench` `pp=512, tg=128`)
 
@@ -19,15 +19,15 @@ Medições físicas reais via NVML (potência média das 2 GPUs, energia `mJ/tok
 
 > **Regra adotada a partir do `Lumina 3`:** o **Ringue Principal** entre modelos roda sempre em **`F16` puro (sem quantização)** para comparação limpa de arquitetura; as quantizações (`Q8_0`, `Q6_K`, `Q5_K_M`, `Q4_K_M`) ficam em tabela separada exclusiva do nosso modelo. Abaixo, preservamos as medições reais coletadas no `Lumina 2` separadas por categoria.
 
-#### 2A. Ringue Sem Quantização (`F16` / `BF16` — modelos medidos)
+#### 2A. Ringue Sem Quantização (`F16` / `BF16` — `Kaggle 2× T4`, `llama.cpp 6a72ead`, `21/12/2026`)
 
 | Modelo | Formato | Tam. (`GiB`) | `d=0` Prefill (`tok/s`) | `d=0` Decode (`tok/s`) | `d=0` Energia (`mJ/tok`) | `d=0` VRAM (`GiB`) | `d=16K` Decode (`tok/s`) | `d=16K` Energia (`mJ/tok`) | `d=16K` VRAM (`GiB`) | `d=16K` `EDP` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`Lumina-2-9B v2.0`** | `F16` | `17,14` | **`1438,44`** 🏆 | **`16,78`** 🏆 | `5587,6` | **`16,74`** 🏆 | **`16,21`** 🏆 | **`6991,4`** 🏆 | **`17,36`** 🏆 | **`0,4313`** 🏆 |
-| `Lumina-2-9B v1.0` | `F16` | `16,69` | `1426,59` | `16,66` | **`4229,9`** 🏆 | `16,74` | `16,11` | `7088,8` | `17,36` | `0,4400` |
-| `Qwen3.5-9B` | `BF16` | `16,69` | `267,60` | `16,65` | `4595,2` | `17,07` | `16,07` | `7518,4` | `17,69` | `0,4679` |
+| **`Lumina-2-9B v2.0`** | `F16` | `17,14` | **`1407,69`** 🏆 | `16,79` | **`4144,7`** 🏆 | **`16,66`** 🏆 | `16,21` | **`7158,5`** 🏆 | **`17,29`** 🏆 | **`0,4416`** 🏆 |
+| `Qwen3.5-9B` | `BF16` | `16,69` | `265,17` | **`16,84`** 🏆 | `4179,3` | `17,00` | **`16,26`** 🏆 | `7526,5` | `17,63` | `0,4629` |
+| `Gemma-4-12B-it` | `BF16` | `22,20` | `168,97` | `10,66` | `7215,8` | `24,61` | `10,28` | `11673,2` | `25,30` | `1,1355` |
 
-*(Nota: `Gemma-4-12B-it` não foi medido em `F16` nesta campanha; `d=4096` `tg`/`mJ/tok` no `F16`: `v2.0` `16,65` / `6598,8`, `v1.0` `16,52` / `6575,1`, `Qwen3.5-9B BF16` `16,46` / `6990,9`.)*
+*(Nota: os GGUFs oficiais `unsloth` sem quantização de `Qwen3.5-9B` e `Gemma-4-12B-it` são `BF16`; em `d=4096` `tg`/`mJ/tok`: `Lumina-2-9B v2.0 F16` `16,64` / `6682,7`, `Qwen3.5-9B BF16` `16,67` / `7000,6`, `Gemma-4-12B-it BF16` `10,44` / `10905,2`. Contra `Gemma-4-12B-it BF16` em `16K`, `Lumina-2-9B v2.0 F16` é **`1,58×` mais rápido**, usa **`−8,02 GiB` VRAM**, consome **`−38,7%` energia** e tem **`2,57×` melhor EDP**.)*
 
 #### 2B. Quantizações do `Lumina-2-9B v2.0` (`F16` → `IQ3_M`, o que ganha/perde)
 
@@ -52,11 +52,22 @@ Medições físicas reais via NVML (potência média das 2 GPUs, energia `mJ/tok
 | `Qwen3.5-9B` | `Q8_0` | `28,39` | `3872,8` | `9,76` | `26,79` | `4450,2` | `10,38` | `0,1661` |
 | `Gemma-4-12B-it` | `Q8_0` | `18,74` | `5875,1` | `13,83` | `17,56` | `6739,2` | `14,52` | `0,3838` |
 
+#### 2D. Gate `H-L3.4` — `MTP ON vs OFF` em `llama-server` (`Lumina-2-9B v2.0`, `llama.cpp 6a72ead`, `21/12/2026`)
+
+| Quant | Modo `MTP` | `draft_n_max` | Decode (`tok/s`) | Aceitação (`%`) | Potência (`W`) | Energia (`mJ/tok`) | VRAM (`GiB`) | `EDP` | Paridade `temp=0` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| **`Q8_0`** | `OFF` | `0` | `28,33` | — | `124,10` | `4380,5` | `9,41` | `0,1546` | ref |
+| **`Q8_0`** | **`ON`** (`--spec-type draft-mtp`) | `6` | **`31,53`** (`+11,3%`) 🏆 | `40,27%` | `103,45` | **`3281,0`** (`−25,1%`) 🏆 | `9,89` | **`0,1041`** (`1,49×`) 🏆 | `False`\* |
+| `Q4_K_M` | `OFF` | `0` | **`40,07`** 🏆 | — | `123,85` | **`3090,8`** 🏆 | `6,30` | **`0,0771`** 🏆 | ref |
+| `Q4_K_M` | `ON` (`--spec-type draft-mtp`) | `6` | `27,76` (`−30,7%` ❌) | `33,53%` | `105,10` | `3786,0` (`+22,5%`) | `6,68` | `0,1364` | `False`\* |
+
+*\*`llama-completion` não suporta `--spec-type`; `llama-server` suporta nativamente (`--spec-type draft-mtp`). `greedy_parity_with_off=False` indica divergência de arredondamento/desempate em verificação `batch>1` vs `batch=1` (prefixo idêntico). Achado crítico para o `Lumina 3`: em `Q8_0` o MTP já economiza **`−25,1%` energia** (`1,49×` EDP), mas em `Q4_K_M` com `draft_n_max=6` e aceitação `33,5%` causa regressão (`−30,7%`) — exigindo calibrar `draft_n_max=2..3` e retreinar a cabeça MTP pós-pós-treino.*
+
 - **Achados físicos verificados:**
-  - **Contra `Gemma-4-12B-it` em `16K`:** `Lumina-2-9B v2.0 Q4_K_M` é **`1,47×` mais rápido** (`38,70` vs `26,27 tok/s`), usa **`−2,09 GiB` VRAM** (`7,280` vs `9,371 GiB`), consome **`−32,9%` energia** (`3055,04` vs `4554,63 mJ/tok`) e tem **`2,20×` melhor EDP** (`0,078942` vs `0,173377`). Em `Q8_0 @ 16K`: **`1,56×` mais rápido** (`27,44` vs `17,56 tok/s`), **`−4,13 GiB` VRAM**, **`−36,2%` energia** e **`2,45×` melhor EDP**.
-  - **Crescimento de VRAM `0 → 16K`:** apenas **`+640 MiB` (`+0,625 GiB`)** (`6,655 → 7,280 GiB` em `Q4_K_M`, idêntico em `Q5_K_M`, `IQ3_M` e `Q8_0`), consequência direta do híbrido `24L DeltaNet + 8L Global`.
-  - **Exportação `F16` vs `BF16` em `sm_75` (T4):** `Lumina-2-9B v2.0 F16` atingiu **`1438,44 tok/s`** em `pp512` vs `267,60 tok/s` do `Qwen3.5-9B BF16` (**`5,38×`** de ganho por usar Tensor Cores FP16 nativos da Turing).
-  - **Pendências / Não avaliados no Ringue:** (i) os 4 testes `mtp_ab_results` (`Q8_0` e `Q4_K_M`, `mtp=False/True`, `draft_n_max=6`) falharam com `rc=1: error: invalid argument: --spec-type` no binário `llama-completion` da revisão compilada — **não há medição empírica de speedup MTP em GGUF**; (ii) `Q6_K` (`7,56 GB`) foi publicado no HF mas não entrou na matriz `llama-bench` do Ringue; (iii) os sidecars PyTorch da `v1.0` (`Engram v2`, `MLAfication c_KV=512`, `TEAL 40%`) não ficam ativos no runtime GGUF/`llama.cpp`. *(No Ringue v1.0, `Gemma-4-12B Q8_0` havia falhado ao baixar o sidecar `mtp-gemma-4-12b-it-Q8_0.gguf` de `0,433 GiB`; corrigido no Ringue v2.0 acima).*
+  - **Contra `Gemma-4-12B-it` em `16K`:** sem quantização (`F16` vs `BF16`), `Lumina-2-9B v2.0` é **`1,58×` mais rápido**, usa **`−8,02 GiB` VRAM**, consome **`−38,7%` energia** e tem **`2,57×` melhor EDP** (`0,4416` vs `1,1355`). Em `Q4_K_M @ 16K`: **`1,47×` mais rápido**, **`−2,09 GiB` VRAM**, **`−32,9%` energia** e **`2,20×` melhor EDP**; em `Q8_0 @ 16K`: **`1,56×`**, **`−4,13 GiB`**, **`−36,2%` energia** e **`2,45×` melhor EDP**.
+  - **Crescimento de VRAM `0 → 16K`:** apenas **`+640 MiB` (`+0,625 GiB`)**, consequência direta do híbrido `24L DeltaNet + 8L Global`.
+  - **Exportação `F16` vs `BF16` em `sm_75` (T4):** `Lumina-2-9B v2.0 F16` atingiu **`1407,69 tok/s`** em `pp512` vs `265,17` (`Qwen3.5-9B BF16`, **`5,31×`**) e `168,97` (`Gemma-4-12B-it BF16`, **`8,33×`**) por usar Tensor Cores FP16 nativos da Turing.
+  - **Pendências remanescentes:** `Q6_K` (`7,56 GB`) não entrou na matriz `llama-bench` do Ringue; os sidecars PyTorch da `v1.0` (`Engram v2`, `MLAfication c_KV=512`, `TEAL 40%`) não ficam ativos no runtime GGUF/`llama.cpp`.
 
 ### 3. Bateria Completa das 4 Waves (`Lumina-2-9B-v2.0-Q8_0` [+ `mmproj-F16`], `Kaggle 2× T4`, `mtp=False`)
 
@@ -68,7 +79,7 @@ Avaliação completa em `2026-12-13` sobre `Lennister/Lumina-2-9B-v2.0-GGUF/Lumi
 |---|---|---:|---:|---|---:|---|
 | **AIME-2026** | full `30/30`, `max_tok=6144` | `11 / 30` | **`36,67%`** | `[21,87; 54,49]` | `1652,0` | — |
 | **GPQA-Diamond** | full `198/198`, `max_tok=4096` | `102 / 198` | **`51,52%`** | `[44,59; 58,38]` | `6167,8` | `Qwen3.5-9B: 81,7%` · `Qwen3.8-27B: 89,2%` |
-| **typed-decisions** | `200` itens, field acc (`exact_record=0,5%`) | `247 / 1000` | **`24,70%`** | `[22,13; 27,47]` | `2236,4` | — |
+| **typed-decisions** | `200` itens, **GBNF `json_schema`** *(sem GBNF: `24,70%`)* | `345 / 1000` | **`34,50%`** *(+9,80 pp)* | `[31,62; 37,50]` | `229,2` | — |
 | **IFEval** | verificador oficial prompt-strict (`541/541`) | `400 / 541` | **`73,94%`** *(loose `75,79%`)* | `[70,08; 77,46]` | `6591,5` | `Qwen3.5-9B: 91,5%` |
 | **IFBench** | verificador oficial prompt-strict (`300/300`) | `114 / 300` | **`38,00%`** *(loose `41,33%`)* | `[32,69; 43,61]` | `5570,0` | `Qwen3.5-9B: 64,5%` · `Qwen3.8-27B: 79,5%` |
 | **MMLU-Pro** | `300` estrat., `max_tok=2048` | `199 / 300` | **`66,33%`** | `[60,81; 71,44]` | `2999,0` | `Qwen3.5-9B: 82,5%` |
@@ -85,11 +96,11 @@ Avaliação completa em `2026-12-13` sobre `Lennister/Lumina-2-9B-v2.0-GGUF/Lumi
 | **Global-PIQA** | `300` (`eng/deu/cmn/3×arab`) | `200 / 300` | **`66,67%`** | `[61,15; 71,76]` | `738,2` | `Qwen3.5-9B: 83,2%` |
 | **LongBench-v2** | `71` itens | `16 / 71` | **`22,54%`** | `[14,37; 33,52]` | `2192,9` | `Qwen3.5-9B: 55,2%` |
 | **GraphWalks** | `100` itens (`F1`) | `100` (F1) | **`36,11%`** | — | `5033,6` | — |
-| **RULER-4K-64K** | `32` itens (`4K/16K/32K/56K`) | `26 / 32` | **`81,25%`**\* | `[64,69; 91,11]` | `348,3` | `16K=100%`, `32K=100%`, `56K=100%`, **`4K=25,0%`**\* |
+| **RULER-4K-56K** | `32` itens (`enable_thinking=False, max_tok=256`) | `32 / 32` | **`100,00%`** 🏆 | `[89,28; 100,00]` | `272,9` | `4K=100%`, `16K=100%`, `32K=100%`, `56K=100%` *(fix Fase 0)* |
 
-*\*Anomalia não diagnosticada registrada no `RULER-4K-64K` sob `llama-server`: `16K`, `32K` e `56K` atingiram **`100,0%`** perfeitos (`8/8` cada), mas `4K` marcou **`25,0%`** (`2/8`) com o mesmo loop de prompt.*
+*\*Anomalia de `4K=25%` (`13/12/2026`) diagnosticada e corrigida na Fase 0 (`21/12/2026`): o truncamento ocorria por `<think>` estourar `max_tokens=64`; com `enable_thinking=False` e `max_tokens=256`, todas as 4 profundidades atingiram **`100,0%` (`32/32`)**.*
 
-#### Wave C — Visão & Raciocínio Visual (`4 / 6` concluídos + `2` não concluídos por OOM de RAM)
+#### Wave C — Visão & Raciocínio Visual (`6 / 6` concluídos — OOM de RAM resolvido na Fase 0)
 
 | Benchmark | Protocolo | `k / n` | `Lumina-2-9B v2.0 (Q8_0+mmproj)` | IC 95% | Tempo (`s`) | Referência Oficial |
 |---|---|---:|---:|---|---:|---|
@@ -97,18 +108,18 @@ Avaliação completa em `2026-12-13` sobre `Lennister/Lumina-2-9B-v2.0-GGUF/Lumi
 | **MMMU-Pro** | `300` itens | `156 / 300` | **`52,00%`** | `[46,36; 57,59]` | `4044,3` | `Qwen3.5-9B: 70,1%` |
 | **MathVista-mini** | `300` itens | `229 / 300` | **`76,33%`** 🏆 | `[71,21; 80,79]` | `3030,2` | **`GPT-5-Nano: 71,5%`** · **`Gemini-2.5-Flash-Lite: 72,8%`** · `Qwen3.5-9B: 85,7%` |
 | **MathVision** | `304` itens | `95 / 304` | **`31,25%`** | `[26,30; 36,67]` | `4929,5` | `Qwen3.5-9B: 78,9%` · `Qwen3.8-27B: 90,0%` |
-| **RealWorldQA** | `300` itens | — | **NÃO CONCLUÍDO** | — | — | `SIGKILL (9)` — OOM de RAM do container Kaggle |
-| **MMStar** | `300` itens estrat. (`val`) | — | **NÃO CONCLUÍDO** | — | — | Interrompido após OOM em `RealWorldQA` |
+| **RealWorldQA** | `300` itens *(fix RAM `gc.collect`, Fase 0)* | `209 / 300` | **`69,67%`** | `[64,24; 74,59]` | `1318,3` | `Qwen3.5-9B: 80,3%` · `Qwen3.8-27B: 85,9%` |
+| **MMStar** | `300` itens estrat. (`val`, fix RAM Fase 0) | `175 / 300` | **`58,33%`** | `[52,68; 63,77]` | `1527,7` | `Qwen3.5-9B: 79,7%` |
 
-#### Wave D — OCR, Diagramas, Alucinação & Extração Estruturada (`3 / 5` válidos + `2` pulados/zero)
+#### Wave D — OCR, Diagramas, Alucinação & Extração Estruturada (`5 / 5` concluídos na Fase 0)
 
 | Benchmark | Protocolo | `k / n` | `Lumina-2-9B v2.0 (Q8_0+mmproj)` | IC 95% | Tempo (`s`) | Referência Oficial |
 |---|---|---:|---:|---|---:|---|
 | **OCRBench** | `300` itens | `243 / 300` | **`81,00%`** 🏆 | `[76,18; 85,04]` | `767,4` | **`GPT-5-Nano: 75,3%`** · `Gemini-2.5-Flash-Lite: 82,5%` · `Qwen3.5-9B: 89,2%` |
 | **AI2D** | `300` itens | `209 / 300` | **`69,67%`** | `[64,24; 74,59]` | `1904,0` | `GPT-5-Nano: 81,9%` · `Qwen3.5-9B: 90,2%` |
 | **HallusionBench** | `200` itens | `86 / 200` | **`43,00%`** | `[36,33; 49,93]` | `485,6` | `GPT-5-Nano: 58,4%` · `Qwen3.5-9B: 69,3%` |
-| **olmOCR-bench** | `150` (5 splits) | `0 / 0` | **PULADO (`0,00%`)** | `[0,00; 0,00]` | `1,7` | Falha nos 5 splits por conflito de schema em `datasets` |
-| **ExtractBench-short** | `60` docs (`2661` campos) | `0 / 2661` | **`0,00%`** *(exact-match)* | `[0,00; 0,14]` | `3626,6` | Exact-match rígido de chaves JSON sem grammar-constrained decoding |
+| **olmOCR-bench** | `150` (5 splits, loader JSONL direto Fase 0) | `59 / 150` | **`39,33%`** | `[31,88; 47,32]` | `1792,6` | — *(antes `0/0` por conflito `datasets`)* |
+| **ExtractBench-short** | `60` docs (`2661` campos, **GBNF `json_schema`**) | `331 / 2661` | **`12,44%`** *(+12,44 pp)* | `[11,24; 13,75]` | `1627,4` | — *(antes `0,00%` sem GBNF)* |
 
 ### 4. Balanço Científico & Fechamento do `Lumina-2-9B v2.0` → Diretrizes para o `Lumina 3`
 - **Ganhos comprovados:** (1) eficiência física de referência na classe `9B` (`42,19 tok/s`, `1968 mJ/tok`, `EDP 0,0466` em `Q4_K_M`, `2,20×–2,45×` melhor EDP que `Gemma-4-12B-it` em `16K`, `+640 MiB` [`+0,625 GiB`] de VRAM de `0→16K`); (2) **`GSM8K 94,20%`**, **`MathVista-mini 76,33%`** (acima de `GPT-5-Nano` e `Gemini-2.5-Flash-Lite`), **`OCRBench 81,00%`** (acima de `GPT-5-Nano`), **`MMLU-Redux 81,33%`**; (3) alinhamento sem recusas (`0/100` verificado na Onda 4 sobre `v1.0`, não re-auditado pós-Onda 3b).
@@ -117,4 +128,4 @@ Avaliação completa em `2026-12-13` sobre `Lennister/Lumina-2-9B-v2.0-GGUF/Lumi
 
 ---
 
-> **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git rchive-pre-cleanup-2026-12-21).
+> **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).

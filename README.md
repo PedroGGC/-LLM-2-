@@ -8,7 +8,7 @@ Laboratório Python/PyTorch de pesquisa e engenharia em modelos de linguagem hí
 
 ## 🏆 Estado Atual — `Lumina-2-9B v2.0` Encerrado & Publicado (13/12/2026)
 
-O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas** medidas na Onda 4 sobre `v1.0` — não re-auditadas pós-Onda 3b) encerra oficialmente a geração **Lumina 2**. Construído sobre a arquitetura híbrida **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT), combina o treino contínuo `Muon` da Onda 2 (`v1.0`, que também dispõe dos sidecars PyTorch opcionais `Engram v2`, `MLAfication c_KV=512` e `TEAL 40%`, não ativos no GGUF) com o pós-treino final da **Onda 3b (`Colab L4`)**: **OPD** (`280` passos, `2` épocas, `230.302` tokens, `loss 0,9644 → 0,0522`) + **Darwin-RSI** (`58/60` = `96,7%` soluções verificadas concisas).
+O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Visão + Contexto Extremo `256K`**, PT-BR + EN + Raciocínio, **`0/100` recusas** re-auditadas diretamente no `v2.0` em `21/12/2026`) encerra oficialmente a geração **Lumina 2**. Construído sobre a arquitetura híbrida **`24L Gated DeltaNet + 8L Global Attention + ViT 27L + 15 MTP`** (base `ornith-ai/Ornith-1.5-9B`, MIT), combina o treino contínuo `Muon` da Onda 2 (`v1.0`, que também dispõe dos sidecars PyTorch opcionais `Engram v2`, `MLAfication c_KV=512` e `TEAL 40%`, não ativos no GGUF) com o pós-treino final da **Onda 3b (`Colab L4`)**: **OPD** (`280` passos, `2` épocas, `230.302` tokens, `loss 0,9644 → 0,0522`) + **Darwin-RSI** (`58/60` = `96,7%` soluções verificadas concisas).
 
 ### Artefatos Oficiais no Hugging Face *(Públicos)*
 - **BF16 + Sidecar MTP:** [`Lennister/Lumina-2-9B-v2.0`](https://huggingface.co/Lennister/Lumina-2-9B-v2.0) (**`775` chaves no índice** = `760` base + `15` em `mtp_head.safetensors`, `19,33 GB`, público).
@@ -16,13 +16,13 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 
 ### Ringue Físico NVML (`Kaggle 2× Tesla T4`, `sm_75`, `llama-bench` `pp=512 / tg=128`)
 
-#### Sem Quantização (`F16` / `BF16` — comparação limpa de arquitetura)
+#### Sem Quantização (`F16` / `BF16` — comparação limpa de arquitetura, `llama.cpp 6a72ead`)
 
 | Modelo | Formato | `d=0` Prefill (`tok/s`) | `d=0` Decode (`tok/s`) | `d=0` Energia (`mJ/tok`) | `d=0` VRAM | `d=16K` Decode (`tok/s`) | `d=16K` Energia (`mJ/tok`) | `d=16K` VRAM | `d=16K` `EDP` |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`Lumina-2-9B v2.0`** | `F16` | **`1438,44`** 🏆 | **`16,78`** 🏆 | `5587,6` | **`16,74 GiB`** 🏆 | **`16,21`** 🏆 | **`6991,4`** 🏆 | **`17,36 GiB`** 🏆 | **`0,4313`** 🏆 |
-| `Lumina-2-9B v1.0` | `F16` | `1426,59` | `16,66` | **`4229,9`** 🏆 | `16,74 GiB` | `16,11` | `7088,8` | `17,36 GiB` | `0,4400` |
-| `Qwen3.5-9B` | `BF16` | `267,60` | `16,65` | `4595,2` | `17,07 GiB` | `16,07` | `7518,4` | `17,69 GiB` | `0,4679` |
+| **`Lumina-2-9B v2.0`** | `F16` | **`1407,69`** 🏆 | `16,79` | **`4144,7`** 🏆 | **`16,66 GiB`** 🏆 | `16,21` | **`7158,5`** 🏆 | **`17,29 GiB`** 🏆 | **`0,4416`** 🏆 |
+| `Qwen3.5-9B` | `BF16` | `265,17` | **`16,84`** 🏆 | `4179,3` | `17,00 GiB` | **`16,26`** 🏆 | `7526,5` | `17,63 GiB` | `0,4629` |
+| `Gemma-4-12B-it` | `BF16` | `168,97` | `10,66` | `7215,8` | `24,61 GiB` | `10,28` | `11673,2` | `25,30 GiB` | `1,1355` |
 
 #### Guia de Quantizações do `Lumina-2-9B v2.0` (`F16` → `IQ3_M`)
 
@@ -34,12 +34,12 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 | **`Q4_K_M`** *(recomendado)* | `5,43` | **`42,19`** 🏆 | **`1968,0`** 🏆 | `6,66 GiB` | **`38,70`** 🏆 | **`3055,0`** 🏆 | `7,28 GiB` | **`0,0789`** 🏆 |
 | `IQ3_M` *(descartado no L3)* | `4,26` | `34,95` | `2799,1` | **`5,65 GiB`** 🏆 | `32,84` | `3693,7` | **`6,28 GiB`** 🏆 | `0,1125` |
 
-- **Destaques físicos:** em `16K`, `Lumina-2-9B v2.0 Q4_K_M` é **`1,47×` mais rápido**, consome **`−32,9%` energia** e tem **`2,20×` melhor EDP** que `Gemma-4-12B-it Q4_K_M` (e **`1,56×` / `−36,2%` / `2,45×` EDP** em `Q8_0`; tabela completa com rivais quantizados em [`VALIDATION.md`](VALIDATION.md)), crescendo apenas **`+640 MiB` (`+0,625 GiB`)** de VRAM entre `0` e `16K`. Exportar `F16` em vez de `BF16` entregou **`5,38×`** de prefill na `T4` (`1438` vs `268 tok/s`). *(Nota: `Q6_K` está publicado no HF mas não foi incluído na matriz `llama-bench` do Ringue.)*
-- **Pendência declarada (MTP):** o A/B de *self-speculative MTP* em GGUF (`0/4`) foi **pulado** porque o binário `llama-completion` não suportou `--spec-type`; o speedup MTP em GGUF não foi medido empiricamente.
+- **Destaques físicos:** em `16K` sem quantização (`F16` vs `BF16`), `Lumina-2-9B v2.0` é **`1,58×` mais rápido**, usa **`−8,02 GiB` VRAM**, consome **`−38,7%` energia** e tem **`2,57×` melhor EDP** que `Gemma-4-12B-it`; em `Q4_K_M @ 16K` é **`1,47×` / `−32,9%` / `2,20×` EDP** (e **`1,56×` / `−36,2%` / `2,45×` EDP** em `Q8_0`), crescendo apenas **`+640 MiB` (`+0,625 GiB`)** de VRAM entre `0` e `16K`. Exportar `F16` em vez de `BF16` entregou **`5,31×`–`8,33×`** de prefill na `T4`.
+- **`MTP` validado no `llama-server` (`--spec-type draft-mtp`, `draft_n_max=6`):** em **`Q8_0`**, `MTP ON` entregou **`31,53` vs `28,33 tok/s` (`+11,3%`)**, aceitação `40,27%`, **`−25,1%` energia** (`3281,0` vs `4380,5 mJ/tok`) e **`1,49×` melhor EDP**; em `Q4_K_M`, aceitação `33,53%` causou regressão (`27,76` vs `40,07 tok/s`), indicando necessidade de calibrar `draft_n_max` e retreinar MTP no `Lumina 3`.
 
-### Bateria Completa das 4 Waves (`Lumina-2-9B-v2.0-Q8_0` + `mmproj-F16`, `2× T4`, `mtp=False`)
+### Bateria Completa das 4 Waves (`Lumina-2-9B-v2.0-Q8_0` + `mmproj-F16`, `2× T4`, `26/26` concluídos)
 
-**22 benchmarks concluídos** + **4 não concluídos/pulados/zero** (todos relatados integralmente; tabela completa com IC 95% e tempos em [`VALIDATION.md`](VALIDATION.md)):
+**Todos os 26 benchmarks concluídos** + **`0 / 100` recusas** (tabela completa com IC 95% e tempos em [`VALIDATION.md`](VALIDATION.md)):
 
 | Wave | Benchmark | `Lumina-2-9B v2.0 (Q8_0)` | Referência Oficial (Contexto) |
 |---|---|---:|---|
@@ -50,9 +50,9 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 | **A (Texto)** | **SuperGPQA** (`200`) | **`39,50%`** (`79/200`) | `Qwen3.5-9B: 58,2%` |
 | **A (Texto)** | **IFBench** (`300`, strict / loose) | **`38,00%`** *(loose `41,33%`)* | `Qwen3.5-9B: 64,5%` · `Qwen3.8-27B: 79,5%` |
 | **A (Texto)** | **AIME-2026** (`30`) | **`36,67%`** (`11/30`) | — |
-| **A (Texto)** | **typed-decisions** (`200` / `1000` campos) | **`24,70%`** *(exact record `0,5%`)* | — |
+| **A (Texto)** | **typed-decisions** (`200` / `1000`, **GBNF**) | **`34,50%`** *(sem GBNF `24,7%`)* | — |
 | **B (Math/Code/Ctx)** | **GSM8K** (`500`) | **`94,20%`** 🏆 (`471/500`) | — *(salto vs `58–80%` no v1.0)* |
-| **B (Math/Code/Ctx)** | **RULER-4K-64K** (`32`) | **`81,25%`** (`26/32`) | `16K/32K/56K = 100%`, `4K = 25%` (anomalia não diagnosticada) |
+| **B (Math/Code/Ctx)** | **RULER-4K-56K** (`32`) | **`100,00%`** 🏆 (`32/32`) | `4K/16K/32K/56K = 100% / 100% / 100% / 100%` |
 | **B (Math/Code/Ctx)** | **MATH-500** (`500`) | **`67,60%`** (`338/500`) | — |
 | **B (Math/Code/Ctx)** | **Global-PIQA** (`300`, 6 idiomas) | **`66,67%`** (`200/300`) | `Qwen3.5-9B: 83,2%` |
 | **B (Math/Code/Ctx)** | **GraphWalks** (`100`, F1) | **`36,11%`** | — |
@@ -62,10 +62,13 @@ O **`Lumina-2-9B v2.0`** (`9,653B` parâmetros únicos, multimodal **Texto + Vis
 | **C (Visão)** | **MMMU-Pro** (`300`) | **`52,00%`** (`156/300`) | `Qwen3.5-9B: 70,1%` |
 | **C (Visão)** | **MMMU** (`300`) | **`50,00%`** (`150/300`) | `Qwen3.5-9B: 78,4%` |
 | **C (Visão)** | **MathVision** (`304`) | **`31,25%`** (`95/304`) | `Qwen3.5-9B: 78,9%` · `Qwen3.8-27B: 90,0%` |
+| **C (Visão)** | **RealWorldQA** (`300`) | **`69,67%`** (`209/300`) | `Qwen3.5-9B: 80,3%` · `Qwen3.8-27B: 85,9%` |
+| **C (Visão)** | **MMStar** (`300`) | **`58,33%`** (`175/300`) | `Qwen3.5-9B: 79,7%` |
 | **D (OCR/Doc)** | **OCRBench** (`300`) | **`81,00%`** 🏆 (`243/300`) | **`GPT-5-Nano: 75,3%`** · `Gemini-2.5-Flash-Lite: 82,5%` · `Qwen3.5-9B: 89,2%` |
 | **D (OCR/Doc)** | **AI2D** (`300`) | **`69,67%`** (`209/300`) | `GPT-5-Nano: 81,9%` · `Qwen3.5-9B: 90,2%` |
 | **D (OCR/Doc)** | **HallusionBench** (`200`) | **`43,00%`** (`86/200`) | `GPT-5-Nano: 58,4%` · `Qwen3.5-9B: 69,3%` |
-| **C/D (Limitações)** | **RealWorldQA / MMStar / olmOCR-bench / ExtractBench-short** | **Não concl. / Pulado / `0%`** | `RealWorldQA` & `MMStar`: OOM de RAM (`SIGKILL`); `olmOCR-bench`: `0/0` conflito schema `datasets`; `ExtractBench-short`: `0/2661` exact-match JSON rígido sem gramática |
+| **D (OCR/Doc)** | **olmOCR-bench** (`150`, 5 splits) | **`39,33%`** (`59/150`) | — |
+| **D (OCR/Doc)** | **ExtractBench-short** (`60` docs, **GBNF**) | **`12,44%`** (`331/2661`) | — *(antes `0,00%` sem GBNF)* |
 
 > **Referência histórica (`Lumina-2-9B v1.0`, `Q4 vs Q4` na `L40S`, `5,209 GiB` VRAM):** `val_ppl = 7,5748`, `DocVQA 85,0%`, `ChartQA 82,5%`, `ARC-C 49,0%`, `RULER 64K/128K/256K = 100% / 100% / 100%` (`0/100` recusas), vencendo `Ornith-1.5-9B-Q4` (`1–0`, `ARC-C p=0,041`) e `Qwen3.5-9B-Q4` (`2–0`, `ARC-C p=0,035`, `GSM8K p<1e-7`). Detalhes completos em [`VALIDATION.md`](VALIDATION.md).
 
