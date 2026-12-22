@@ -190,11 +190,13 @@ class PrincipiaCoreBPE(nn.Module):
         n_layers: int = 8,
         n_heads: int = 6,
         hidden_dim: int = 1024,
+        deq_iters: int = 3,
     ) -> None:
         super().__init__()
         self.variant = variant
         self.dim = dim
         self.n_layers = n_layers
+        self.deq_iters = int(deq_iters)
         self.embed = nn.Embedding(vocab_size, dim)
         nn.init.normal_(self.embed.weight, 0.0, 0.02)
         self.qat_layers: list[MatryoshkaMorphoLinear] = []
@@ -274,7 +276,7 @@ class PrincipiaCoreBPE(nn.Module):
         if self.variant == "deq_anderson_bpe":
             prev_x: torch.Tensor | None = None
             prev_f: torch.Tensor | None = None
-            for it in range(3):
+            for it in range(self.deq_iters):
                 f_h = h + self.attn_shared(self.n1_shared(h))
                 f_h = f_h + self.ffn_shared(self.n2_shared(f_h))
                 if prev_x is not None and prev_f is not None and it >= 1:
