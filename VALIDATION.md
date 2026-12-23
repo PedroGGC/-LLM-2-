@@ -61,7 +61,7 @@ Medições físicas reais via NVML (potência média das 2 GPUs, energia `mJ/tok
 | `Q4_K_M` | `OFF` | `0` | **`40,07`** 🏆 | — | `123,85` | **`3090,8`** 🏆 | `6,30` | **`0,0771`** 🏆 | ref |
 | `Q4_K_M` | `ON` (`--spec-type draft-mtp`) | `6` | `27,76` (`−30,7%` ❌) | `33,53%` | `105,10` | `3786,0` (`+22,5%`) | `6,68` | `0,1364` | `False`\* |
 
-*\*`llama-completion` não suporta `--spec-type`; `llama-server` suporta nativamente (`--spec-type draft-mtp`). `greedy_parity_with_off=False` indica divergência de arredondamento/desempate em verificação `batch>1` vs `batch=1` (prefixo idêntico). Achado crítico para o `Lumina 3`: em `Q8_0` o MTP já economiza **`−25,1%` energia** (`1,49×` EDP), mas em `Q4_K_M` com `draft_n_max=6` e aceitação `33,5%` causa regressão (`−30,7%`) — exigindo calibrar `draft_n_max=2..3` e retreinar a cabeça MTP pós-pós-treino.*
+*\*`llama-completion` não suporta `--spec-type`; `llama-server` suporta nativamente (`--spec-type draft-mtp`). `greedy_parity_with_off=False` indica divergência de arredondamento/desempate em verificação `batch>1` vs `batch=1` (prefixo idêntico). O sweep completo `K=0/2/4/6` do Lab 1B (seção `Principia Lumina` abaixo, `llama.cpp 50283ac`) confirmou que **`draft_n_max=2`** é o ótimo em ambas as quantizações (`Q8_0`: `40,75 tok/s` `+45,7%`, `EDP 2,50×`; `Q4_K_M`: `45,57 tok/s` `+13,9%`, `EDP 1,38×`), revertendo a regressão de `K=6` em `Q4_K_M`.*
 
 - **Achados físicos verificados:**
   - **Contra `Gemma-4-12B-it` em `16K`:** sem quantização (`F16` vs `BF16`), `Lumina-2-9B v2.0` é **`1,58×` mais rápido**, usa **`−8,02 GiB` VRAM**, consome **`−38,7%` energia** e tem **`2,57×` melhor EDP** (`0,4416` vs `1,1355`). Em `Q4_K_M @ 16K`: **`1,47×` mais rápido**, **`−2,09 GiB` VRAM**, **`−32,9%` energia** e **`2,20×` melhor EDP**; em `Q8_0 @ 16K`: **`1,56×`**, **`−4,13 GiB`**, **`−36,2%` energia** e **`2,45×` melhor EDP**.
@@ -122,9 +122,128 @@ Avaliação completa em `2026-12-13` sobre `Lennister/Lumina-2-9B-v2.0-GGUF/Lumi
 | **ExtractBench-short** | `60` docs (`2661` campos, **GBNF `json_schema`**) | `331 / 2661` | **`12,44%`** *(+12,44 pp)* | `[11,24; 13,75]` | `1627,4` | — *(antes `0,00%` sem GBNF)* |
 
 ### 4. Balanço Científico & Fechamento do `Lumina-2-9B v2.0` → Diretrizes para o `Lumina 3`
-- **Ganhos comprovados:** (1) eficiência física de referência na classe `9B` (`42,19 tok/s`, `1968 mJ/tok`, `EDP 0,0466` em `Q4_K_M`, `2,20×–2,45×` melhor EDP que `Gemma-4-12B-it` em `16K`, `+640 MiB` [`+0,625 GiB`] de VRAM de `0→16K`); (2) **`GSM8K 94,20%`**, **`MathVista-mini 76,33%`** (acima de `GPT-5-Nano` e `Gemini-2.5-Flash-Lite`), **`OCRBench 81,00%`** (acima de `GPT-5-Nano`), **`MMLU-Redux 81,33%`**; (3) alinhamento sem recusas (`0/100` verificado na Onda 4 sobre `v1.0`, não re-auditado pós-Onda 3b).
-- **Limitações honestas que motivam o `Lumina 3`:** (1) gap de **`−17,6` a `−47,7 pp`** frente ao `Qwen3.5-9B` oficial em instruções restritas (`IFEval` `−17,6`, `IFBench` `−26,5`), raciocínio longo/PhD (`SuperGPQA` `−18,7`, `GPQA-Diamond` `−30,2`, `MathVision` `−47,7`), contexto longo raciocinado (`LongBench-v2` `−32,7`) e código (`LiveCodeBench-v6` `−33,6`) — faixa global de `−8,2` (`OCRBench`) a `−47,7 pp` (`MathVision`) nos 16 benchmarks com referência `Qwen3.5-9B`, atribuível ao orçamento curto de `<think>` do doador `Ornith-1.5-9B` e ausência de RLVR em código/IF/JSON; (2) extração JSON rígida (`typed-decisions` `24,7%`, `ExtractBench-short` `0/2661`) sem grammar-constrained decoding; (3) alucinação visual (`HallusionBench 43,0%`); (4) `4` benchmarks incompletos/pulados e `MTP A/B` não validado no `llama.cpp`.
+- **Ganhos comprovados:** (1) eficiência física de referência na classe `9B` (`42,19 tok/s`, `1968 mJ/tok`, `EDP 0,0466` em `Q4_K_M`, `2,20×–2,45×` melhor EDP que `Gemma-4-12B-it` em `16K`, `+640 MiB` [`+0,625 GiB`] de VRAM de `0→16K`); (2) **`GSM8K 94,20%`**, **`MathVista-mini 76,33%`** (acima de `GPT-5-Nano` e `Gemini-2.5-Flash-Lite`), **`OCRBench 81,00%`** (acima de `GPT-5-Nano`), **`MMLU-Redux 81,33%`**; (3) alinhamento sem recusas (**`0/100` re-auditado diretamente no `v2.0` na Fase 0**, `21/12/2026`).
+- **Limitações honestas que motivam o `Lumina 3`:** (1) gap de **`−17,6` a `−47,7 pp`** frente ao `Qwen3.5-9B` oficial em instruções restritas (`IFEval` `−17,6`, `IFBench` `−26,5`), raciocínio longo/PhD (`SuperGPQA` `−18,7`, `GPQA-Diamond` `−30,2`, `MathVision` `−47,7`), contexto longo raciocinado (`LongBench-v2` `−32,7`) e código (`LiveCodeBench-v6` `−33,6`) — faixa global de `−8,2` (`OCRBench`) a `−47,7 pp` (`MathVision`) nos 16 benchmarks com referência `Qwen3.5-9B`, atribuível ao orçamento curto de `<think>` do doador `Ornith-1.5-9B` e ausência de RLVR em código/IF/JSON; (2) extração JSON rígida (`typed-decisions` `34,5%` com GBNF vs `24,7%` sem; `ExtractBench-short` `12,44%` com GBNF vs `0,00%` sem); (3) alucinação visual (`HallusionBench 43,0%`). *(Nota: os 4 benchmarks antes pulados e o `MTP A/B` foram concluídos na Fase 0 e no Lab 1B — ver tabelas acima e abaixo.)*
 - **Encerramento oficial:** `Lumina-2-9B v2.0` fica congelado como release final da geração 2; o roteiro completo de aprendizado e o plano do **`Lumina 3` (`6B–12B`, eficiência extrema + multimodal, avaliando próximos doadores abertos como eventual `Qwen 4 / Qwen 4 VL / Qwen 4 9B`)** estão consolidados em [`docs/LUMINA_TECH_STACK.md`](docs/LUMINA_TECH_STACK.md).
+
+---
+
+## `Principia Lumina` — Lab 1 & Lab 1B (Falsificação Empírica em GPU, `2× Tesla T4`, `21/12/2026`)
+
+Execuções reais no Kaggle (`NVIDIA Tesla T4 ×2`) via [`scripts/kaggle_principia_lumina_lab1.py`](scripts/kaggle_principia_lumina_lab1.py) e primitivas em [`src/llm2/research/principia_primitives.py`](src/llm2/research/principia_primitives.py):
+- **Lab 1 (`aitherl/principia-lumina-lab1-gpu-t4x2`, `2026-12-21T17:03:00Z → 18:14:44Z`):** Tracks A, B e C concluídas; Track D falhou com `AttributeError: module 'lumina2_pro_eval_wave_a' has no attribute 'PORT'`, corrigido no Lab 1B. Relatório: `scratch/kaggle_out_principia_lab1/principia_lumina_lab1_report.json`.
+- **Lab 1B (`aitherl/principia-lumina-lab1b-gpu-t4x2`, `2026-12-21T18:33:37Z → 19:31:18Z`, `llama.cpp 50283ac`):** Bônus Track A2 (`morpho_cheby_k2_dasca`) + Track D completa (D1, D2, D3). Relatório: `scratch/kaggle_out_principia_lab1b/principia_lumina_lab1b_report.json`.
+- **Teorias e roadmap:** consolidados em [`docs/PRINCIPIA_LUMINA_THEORIES.md`](docs/PRINCIPIA_LUMINA_THEORIES.md).
+
+### Track A (+ Bônus A2) — `Morpho-Cheby`, `DASCA` & Esparsidade Astrocítica (WikiText-103 byte-level)
+
+Configuração: `dim=384`, `n_layers=8`, `n_heads=6`, `hidden_dim=1024`, `seq_len=256`, `batch_size=32`, `steps=650`, `lr=8e-4`, `wd=0,05` (`AdamW`, `seed=42`), `5.324.800` tokens por variante (subconjunto `[:80.000]` linhas do `train` WikiText-103: `train=23.603.321` bytes, `val=1.146.708` bytes), `AMP FP16` + loss FP32, contagem de parâmetros únicos (embeddings compartilhados contados uma vez).
+
+| Variante | Origem | Params únicos | vs `dense_swiglu` | `val_loss` | `val_bpb` | `Δ bpb` | `train_tok_s` | `train_sec` | `peak_vram_mib` | `block64_union` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `dense_swiglu` | Lab 1 | `14.358.912` | `1,00×` | `1,7893` | `2,5814` | ref | **`77.945,7`** | `68,31` | **`1526,2`** | `1,0000` |
+| **`morpho_cheby_k2`** | Lab 1 | **`3.773.904`** 🏆 | **`3,80×` menor** | **`1,6629`** | **`2,3991`** 🏆 | **`−0,1823`** | `31.748,4` | `167,72` | `3589,4` | `1,0000` |
+| **`morpho_cheby_k2_dasca`** | Lab 1B | `3.782.096` | `3,80×` menor | `1,6858` | **`2,4321`** | `−0,1493` | `28.339,4` | `187,89` | `4310,5` | `1,0000` |
+| `dasca_rmsnorm` | Lab 1 | `14.367.104` | `1,00×` | `1,7068` | `2,4623` | `−0,1191` | `59.617,4` | `89,32` | `2147,8` | `1,0000` |
+| `morpho_cheby_k3` | Lab 1 | `5.543.416` | `2,59×` menor | `1,7753` | `2,5612` | `−0,0202` | `23.984,3` | `222,01` | `4353,5` | `1,0000` |
+| `per_token_sparse_k2` | Lab 1 | `14.383.488` | `1,00×` | `1,8656` | `2,6915` | `+0,1101` | `69.144,7` | `77,01` | `1758,1` | `0,8283` |
+| `astrocytic_slow_tau64` | Lab 1 | `14.383.488` | `1,00×` | `1,9401` | `2,7990` | `+0,2176` | `64.423,7` | `82,65` | `1707,7` | **`0,2500`** 🏆 |
+
+*Nota científica: `morpho_cheby_k2` venceu o baseline denso com `3,80×` menos parâmetros, mas treinou `2,46×` mais lento e usou `2,35×` mais VRAM no protótipo PyTorch (que já evita materializar `W(z_l)` via `∑_k c_k (B_k x)`, mas ainda executa `K` matmuls separados sem kernel fundido e retém ativações intermediárias). Combinar `morpho_cheby_k2 + dasca` (`2,4321` BPB) foi melhor que denso (`−0,1493`), porém pior que `morpho_cheby_k2` puro (`+0,0330` BPB). `astrocytic_slow_tau64` reduziu a união de pesos em bloco-64 para `0,25` (vs `0,8283` per-token), mas degradou BPB (`+0,2176`) sem spine denso nem load-balance; além disso, `SlowAstrocyticMLP` aplica máscara após FFN densa (esparsidade simulada, sem economia real de FLOPs). Modelo pequeno byte-level (`seq_len=256`); ganhos não são extrapolados para escala `9B`.*
+
+### Track B — `Symplectic CKDA`: `SO(2)` Binding + Action-Angle ($\alpha=1$) (Recall Associativo)
+
+Configuração sintética: `2` camadas (`RecallCKDAModel`), `train_len=192`, `steps=450`, `batch_size=32`, `vocab=96`, `dim=128`, `n_heads=8` (`action_heads=2`, isto é, `2/8` cabeças fixadas em `α=1,0`), `8` pares `(K,V)` + distratores, extrapolação OOD em `T=384` e `T=768` (`12×16=192` seqs/comprimento).
+
+| Variante | `train_sec` | `T192` (%) | `T384` (2× OOD, %) | `T768` (4× OOD, %) |
+|---|---:|---:|---:|---:|
+| `ckda_real_base` | `213,38` | `3,52%` | `3,26%` | `3,32%` |
+| `ckda_so2_binding` | `215,00` | `3,52%` | `2,67%` | `3,19%` |
+| `ckda_action_angle` | `214,67` | `51,17%` | `49,87%` | `45,38%` |
+| **`ckda_combined`** (`SO(2)` + Action-Angle) | `213,54` | **`98,18%`** 🏆 | **`97,92%`** 🏆 | **`95,57%`** 🏆 |
+
+*Nota científica: efeito sinérgico forte em recall associativo sintético (`SO(2)` isolado não resolve esquecimento; Action-Angle isolado chega a `~51%`; juntos `98,18%` → `95,57%` em `4×` OOD). Ainda não testado em linguagem real.*
+
+### Track C — `BP-SSD` & `EA-BP` (PTQ sem QAT em `Qwen/Qwen2.5-0.5B` FP16)
+
+Configuração: `168` camadas quantizadas em bit-planes assinados residuais (`group_size=64`), `4.080` tokens-alvo avaliados (`16×255` de `16×256=4.096` carregados, WikiText-2 validation), **`fp16_ppl = 14,241`**.
+
+| Modo | `1-bit` PPL (`top1`) | `2-bit` PPL (`top1`) | `3-bit` PPL (`top1`) | `4-bit` PPL (`top1`) | `BP-SSD 2b→4b` $\alpha_{\text{stoch}}$ / $\alpha_{\text{greedy}}$ | `E[tok/step]` (`K=4`) | `eff_bpw` / speedup teor. vs `4b` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `raw_signed_bp` | `8.017.768,7` (`0,00%`) | `229.147,2` (`0,02%`) | `10.690,8` (`4,31%`) | `12.059,4` (`2,01%`) | `0,0826` / `0,0512` | `1,090` | `9,174 bpw` / `0,436×` ❌ |
+| `hadamard_signed_bp` | `105.879,0` (`1,10%`) | `1.615,1` (`12,38%`) | `82,3` (`42,70%`) | **`27,1`** (`62,52%`) | `0,2330` / `0,1588` | `1,303` | `7,676 bpw` / `0,521×` ❌ |
+
+*Sweep `EA-BP` (`hadamard_signed_bp`, margem logit `2-bit` `τ`): `τ=0,5` (`54,58%` em `2b`, `2,908 bpw`, `56,25%` match `4b`) · `τ=1,0` (`28,04%`, `3,439 bpw`, `79,17%`) · `τ=2,0` (`6,59%`, `3,868 bpw`, `96,32%`) · `τ=3,0` (`1,91%`, `3,962 bpw`, `99,17%`) · `τ=5,0` (`0,05%`, `3,999 bpw`, `100,00%`). Nota de accounting: `eff_bpw` conta apenas os bit-planes (exclui overhead das escalas FP16 `group_size=64`, `+0,25 bpw`/plano) e o forward dequantiza em FP32/FP16 em vez de kernel `uint8` packed. Conclusão: **PTQ ingênuo em bit-planes foi falsificado** (`BP-SSD` mais lento que `4-bit` fixo); Hadamard melhorou `4-bit` PPL em `445×` (`12.059 → 27,1`), mas ainda longe de `14,24`, exigindo QAT (`Matryoshka Bit-Plane QAT`).*
+
+### Track D1 — `<think>` Thermodynamic Quenching (`B=96`, `Lumina-2-9B v2.0 Q8_0`, `GSM8K n=20`)
+
+| Modo | Acurácia (`n=20`) | Tokens médios | Early quench (%) | `wall_sec` | Energia total (`J`) | `Δ tokens` | `Δ tempo` | `Δ energia` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline `<think>` | `100,0%` | `296,9` | — | `211,30` | `27.016,4` | ref | ref | ref |
+| **Quenched (`B=96`)** | **`100,0%`** | **`192,8`** 🏆 | `100,0%` | **`148,12`** | **`18.646,8`** 🏆 | **`−35,08%`** | **`−29,90%`** | **`−30,98%`** |
+
+*Limitação: piloto pequeno (`n=20` GSM8K) onde o baseline já gabaritou (`100%`), com assimetria de endpoint/teto (baseline via `/v1/chat/completions`, `max_tokens=768`; quenched via `/completion` com template `<think>\n`, até `6×96=576` tokens + probes `</think>\n#### ` de `16` tokens contabilizados em `q_tokens`; `35,08%` vem dos totais exatos no JSON, vs `35,06%` sobre médias arredondadas). Precisa de validação em `n≥200` com protocolo simétrico e benchmarks mais difíceis (`MATH-500`, `GPQA`, `AIME`) antes de alegar preservação geral de acurácia.*
+
+### Track D2 — `MTP K-Sweep` (`K=0, 2, 4, 6`, `Lumina-2-9B v2.0`, `llama-server 50283ac`, `n_predict=192`)
+
+| Quant | `K` | Prefill (`tok/s`) | Decode (`tok/s`) | `Δ Decode` | Aceitação (%) | Potência (`W`) | Energia (`mJ/tok`) | `Δ Energia` | VRAM (`GiB`) | `EDP` (`J·s/tok²`) | Ganho `EDP` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `Q8_0` | `0` *(OFF)* | `201,66` | `27,96` | ref | — | `121,49` | `4345,1` | ref | `9,649` | `0,1554` | `1,00×` |
+| **`Q8_0`** | **`2`** 🏆 | `136,64` | **`40,75`** 🏆 | **`+45,7%`** | **`71,79%`** | `103,23` | **`2533,3`** 🏆 | **`−41,7%`** | `10,118` | **`0,0622`** 🏆 | **`2,50×`** |
+| `Q8_0` | `4` | `142,33` | `35,98` | `+28,7%` | `50,80%` | `103,48` | `2876,0` | `−33,8%` | `10,121` | `0,0799` | `1,94×` |
+| `Q8_0` | `6` | `147,14` | `29,87` | `+6,8%` | `39,35%` | `102,70` | `3438,2` | `−20,9%` | `10,123` | `0,1151` | `1,35×` |
+| `Q4_K_M` | `0` *(OFF)* | `213,80` | `40,01` | ref | — | `122,56` | `3063,2` | ref | `6,539` | `0,0766` | `1,00×` |
+| **`Q4_K_M`** | **`2`** 🏆 | `135,46` | **`45,57`** 🏆 | **`+13,9%`** | **`68,75%`** | `115,17` | **`2527,3`** 🏆 | **`−17,5%`** | `6,909` | **`0,0555`** 🏆 | **`1,38×`** |
+| `Q4_K_M` | `4` | `135,65` | `38,55` | `−3,6%` | `53,72%` | `102,62` | `2662,0` | `−13,1%` | `6,912` | `0,0691` | `1,11×` |
+| `Q4_K_M` | `6` | `134,88` | `29,29` | `−26,8%` | `40,54%` | `103,32` | `3527,5` | `+15,2%` | `6,914` | `0,1204` | `0,64×` ❌ |
+
+*Trade-off e escopo: `--spec-type draft-mtp --spec-draft-n-max 2` eleva VRAM em `+0,469 GiB` (`Q8_0`) / `+0,370 GiB` (`Q4_K_M`) e reduz `pp_tok_s` em `−32,2%` / `−36,6%`. Medição via `run_mtp_server_ab`: `1` disparo em prompt único curto (`enable_thinking=False`, `-c 4096`, `seed=42`, `n_predict=192`); falta média em prompts longos e modos `<think>`.*
+
+### Track D3 — `Kauffman RAF` `KPR-Asym` Pilot (`25` tarefas Python inversas, `Lumina-2-9B v2.0 Q8_0`)
+
+| Métrica | Valor |
+|---|---:|
+| Tarefas (`rec` 10 + `bfs` 8 + `dioph` 7) | `25` |
+| `Pass@1` | `92,0%` (`23/25`) |
+| **`KPR-Asym@4`** (com verificador formal Python) | **`100,0%`** (`25/25`, **`+8,0 pp`**) |
+| Tentativas médias | `1,12` |
+| Tempo total (`wall_sec`) | `135,37 s` |
+| Energia total / por tarefa resolvida | `17.207,7 J` / `688,3 J/tarefa` |
+
+*Limitação: piloto de `25` tarefas algorítmicas sintéticas geradas com semente fixa (`2026`), verificador via `exec` sem sandbox; não substitui `LiveCodeBench-v6`.*
+
+---
+
+## `Principia Lumina` — Campanha Completa Ondas 1–7B (`21–22/12/2026`, `Kaggle 2× Tesla T4`)
+
+Campanha completa de falsificação empírica (`scripts/kaggle_principia_lab2a.py` → `kaggle_principia_lab5b_scaling.py`). O catálogo unificado completo (aprovados em produção `9B`, pendentes de kernel/re-teste e todos os descartados) está consolidado em [`docs/PRINCIPIA_LUMINA_THEORIES.md`](docs/PRINCIPIA_LUMINA_THEORIES.md). Abaixo os dois blocos decisivos de validação real:
+
+### Onda 4 (`Lab 3B`) — Inferência & Inteligência Real no `Lumina-2-9B v2.0 Q8_0` (`MTP K=2` + NVML)
+
+| Teste (`2× T4`, `llama.cpp 71cc0a4`) | Baseline | Candidato | Resultado / Veredito |
+|---|---|---|---|
+| **`T4` `Symbolic Offload`** (`30` tarefas STEM duras) | `<think>`: `13,33%` (`32.969 J/res`) | **`100,0%` (`30/30`), `914,6 J/res`** | **PASS** (**`+86,67 pp`**, **`36,05×` menos Joules/resolvido**) |
+| **`T23` `Kolmogorov-Loop`** (`verify_small()`, 0 gabarito) | `<think>`: `13,33%` (`32.969 J/res`) | **`46,67%` (`14/30`), `6.832 J/res`** | **PASS** (**`+33,34 pp`**, **`4,83×` menos Joules/resolvido**) |
+| **`T26+T52` `Neuro-CDCL + Jevons-TCAM`** (`30` SI/AST/JSON) | `93,33%` (`28/30`) | **`100,0%` (`30/30`)**, `2,89 ms` CPU | **PASS** (**`−100%` falhas**, `0,008%` overhead CPU) |
+| **`T32` `Merkle-KV`** (`20` turnos c/ prefixo) | `29.438 ms`, `3.691,3 J` | **`12.737 ms`, `1.697,9 J`**, `100%` QA | **PASS** (**`−56,7%` prefill**, **`−54,0%` energia NVML**) |
+| **`T44` `Amnesic Waves`** (`20` *Frame Lock*) | `0,0%` | **`40,0%`** | **PASS** (**`+40,0 pp` recuperação**) |
+| **`T19` `MDL-Macro LZ78`** (tokens reais gerados) | `1,00×` | **Código `3,842×` \| JSON `2,883×` \| Math `2,858×`** | **PASS** (aguarda suporte de macro-tokens no decode) |
+| **`T51` `Watt-Maxwell` + Re-teste `<think>` Quenching** (`MATH-500 L3–5`, `n=40`, `/completion`) | **`67,5%`** (`3.723 J/res`) | `quench_b96` / `watt_maxwell`: **`32,5%`** (`4.771 / 5.246 J/res`) | **KILL** (**`−35,0 pp`** e pior `J/res` — refutou piloto `GSM8K` do Lab 1B!) |
+| **`T22` `VOI-Tree`** (`MATH-500 L4–5`, `n=20`) | `Maj@3`: `35,0%` (`16.672 J/res`) | `VOI-Tree`: `25,0%` (`12.803 J/res`) | **KILL** (`−10 pp` acurácia) |
+| **`T25` `Gauge-Ensemble SO(2)`** (`Qwen2.5-0.5B`) | `b1_nll = 2,7483` | `2,7485..2,7556` | **KILL** (piorou NLL em todos os `ε`) |
+
+### Onda 7B (`Lab 5B`) — Curva Real de Saturação (`65M`, `~100M` Tokens Únicos `FineWeb-Edu`, `2× T4` Paralelas)
+
+`dim=512, L=12, n_heads=8, hidden=1536, seq=512, V=50.257 (GPT-2 BPE)`, batch efetivo `16.384 tok/step`, `AdamW(lr=6e-4, wd=0,1)` + warmup + cosine decay, `RoPE/RMSNorm/loss FP32`, NVML por GPU (`scratch/kaggle_out_lab5b/principia_lab5b_scaling_report.json`):
+
+| Modelo | Params (Total / Backbone) | Tokens | `FW_PPL` (↓) | `WT_PPL` (↓) | Treino (`tok/s`) | `mJ/tok` (NVML) | Eval (`tok/s`) | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`baseline_dense_bpe`** (`RoPE + SwiGLU`) | `66,64M` / `40,91M` | `99,94M` | **`72,86`** 🏆 | **`217,15`** 🏆 | `15.799` | `4,13` | `25.348` | `5.379 MiB` |
+| `haar_only_bpe` (`T34b`) | `66,64M` / `40,91M` | `99,94M` | `80,09` (`+9,9%`) | `242,48` (`+11,7%`) | `14.509` | `4,51` | `20.621` | `5.482 MiB` |
+| `morpho_haar_bpe` (`Morpho K=2 + Haar`) | `43,10M` / `17,36M` | `94,77M`* | `90,54` (`+24,3%`) | `300,60` (`+38,4%`) | `12.141` | `5,38` | `14.762` | `5.947 MiB` |
+| `deq_anderson_bpe` (`K=4 Anderson + Haar`) | `29,14M` / **`3,41M`** | `99,94M` | `98,52` (`+35,2%`) | `317,19` (`+46,1%`) | **`25.006`** | **`2,65`** | **`41.535`** | **`3.867 MiB`** |
+
+*Veredito da Onda 7B: **`T34b Haar-FFN` foi falsificado em escala real** (venceu em `2,3M` tokens na Onda 7, mas perdeu por `+9,9%` `FW_PPL` e `+11,7%` `WT_PPL` em `100M` tokens). `DEQ-Anderson` e `Morpho-Cheby` ficaram pendentes de eventual re-teste com `SwiGLU` puro (sem `Haar`). Outros sobreviventes de sistema/memória confirmados nas Ondas 1–7: **`T14 SDM-RAM`** (`100%` recall em `10K` fatos, `0 MiB` VRAM, `23,5 μs/tok` PCIe), **`T43/T46 Loci-Palace`** (`1,47×` em `64K`, `1,0000` needle cosine, índice `64×` menor), **`T27 ANS`** (`−32,6%` BF16 bit-exato) e **`T3 Matryoshka 2/4-bit QAT`** (`α=0,9372`, `EA-BP 99,77%` match).*
 
 ---
 
