@@ -318,7 +318,7 @@ class NSVIFCompiler:
 # ---------------------------------------------------------------------------
 
 
-def run_math_symbolic_sandbox(code: str, *, timeout_s: float = 2.5) -> tuple[bool, str, str]:
+def run_math_symbolic_sandbox(code: str, *, timeout_s: float = 5.0) -> tuple[bool, str, str]:
     """Execute untrusted MATH-500 Python/SymPy block with AST check + optional Kolmogorov verify_small()."""
     if not code.strip():
         return False, "", "Empty Python block"
@@ -327,15 +327,10 @@ def run_math_symbolic_sandbox(code: str, *, timeout_s: float = 2.5) -> tuple[boo
     except SyntaxError as exc:
         return False, "", f"SyntaxError line {exc.lineno}: {exc.msg}"
 
-    runner = textwrap.dedent(
-        """
-        import json, math, sys
-        try:
-            import sympy as sp
-        except Exception:
-            sp = None
-        """
-    ) + "\n" + code + textwrap.dedent(
+    # Only import sympy up-front when referenced in code (saves ~1.5-2.5s cold subprocess import on pure Python)
+    needs_sympy = ("sympy" in code) or ("sp." in code)
+    sympy_hdr = "try:\n    import sympy as sp\nexcept Exception:\n    sp = None\n" if needs_sympy else "sp = None\n"
+    runner = "import json, math, sys\n" + sympy_hdr + "\n" + code + textwrap.dedent(
         """
         if 'solve' not in globals() or not callable(solve):
             print(json.dumps({"ok": False, "err": "Missing callable solve()"}))
@@ -354,6 +349,8 @@ def run_math_symbolic_sandbox(code: str, *, timeout_s: float = 2.5) -> tuple[boo
             if res is None:
                 print(json.dumps({"ok": False, "err": "solve() returned None"}))
                 sys.exit(0)
+            if sp is None and type(res).__module__.startswith("sympy"):
+                import sympy as sp
             if sp is not None and isinstance(res, sp.Basic):
                 res_s = sp.latex(sp.simplify(res))
             elif isinstance(res, float) and abs(res - round(res)) < 1e-9:
@@ -555,7 +552,7 @@ class LuminaRuntimeV1:
             last_raw = raw
             t0 = time.perf_counter()
             code = extract_python_block(raw)
-            ok, val, msg = run_math_symbolic_sandbox(code, timeout_s=2.5)
+            ok, val, msg = run_math_symbolic_sandbox(code, timeout_s=5.0)
             cpu_ms += (time.perf_counter() - t0) * 1000.0
             if ok and val:
                 return RuntimeStepOutcome(

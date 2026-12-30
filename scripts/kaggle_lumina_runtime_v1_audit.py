@@ -249,8 +249,13 @@ def _run_block_with_nvml(
     avg_w = None
     peak_vram_gib = None
     if nvml is not None:
-        avg_w, peak_vram_gib, _ = nvml.stop()
-    total_j = round(avg_w * dt, 2) if avg_w is not None else None
+        nvml_out = nvml.stop()
+        if isinstance(nvml_out, dict):
+            avg_w = nvml_out.get("avg_watts")
+            peak_vram_gib = nvml_out.get("peak_vram_gib")
+        elif isinstance(nvml_out, (tuple, list)) and len(nvml_out) >= 2:
+            avg_w, peak_vram_gib = nvml_out[0], nvml_out[1]
+    total_j = round(float(avg_w) * dt, 2) if avg_w is not None else None
     solved = int(res.get("solved_units", res.get("k", 0)))
     j_per_solved = round(total_j / solved, 2) if (total_j is not None and solved > 0) else None
 

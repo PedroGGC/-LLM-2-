@@ -140,3 +140,35 @@ def test_runtime_end_to_end_amnesic_recovery_and_merkle_hits() -> None:
     out_if = rt.solve_ifbench("Respond in all capital letters and do not use any commas.")
     assert out_if.verified and out_if.amnesic_recovered and out_if.attempts == 2
     assert out_if.final_text == "HELLO WORLD WITHOUT COMMAS"
+
+
+def test_nvml_dict_accounting_in_audit_runner(monkeypatch) -> None:
+    import sys
+    from pathlib import Path
+
+    scripts_dir = str(Path(__file__).resolve().parents[1] / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import kaggle_lumina_runtime_v1_audit as audit
+
+    class _FakeNVML:
+        def __init__(self, interval_s: float = 0.15) -> None:
+            pass
+
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> dict[str, object]:
+            return {"avg_watts": 100.0, "peak_vram_gib": 10.5, "per_gpu_peak_vram_gib": [5.2, 5.3]}
+
+    monkeypatch.setattr(audit.gh, "MultiGPUNVMLSampler", _FakeNVML)
+    res = audit._run_block_with_nvml(
+        "test:nvml",
+        lambda: {"k": 2, "n": 4, "solved_units": 2, "score": 50.0},
+        smoke=False,
+    )
+    assert res["avg_watts"] == 100.0
+    assert res["peak_vram_gib"] == 10.5
+    assert isinstance(res["total_joules"], float) and res["total_joules"] >= 0.0
+    assert res["j_per_solved"] == round(res["total_joules"] / 2, 2)
+
