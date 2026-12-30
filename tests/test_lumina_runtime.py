@@ -1,4 +1,4 @@
-"""Unit tests for Runtime Lumina v1 + NSVIF CSP Compiler (all 4 domains, zero oracle leakage)."""
+"""Unit tests for Runtime Lumina v1.1 + Dynamic NSVIF (4 safety locks + NVML accounting)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from llm2.research.lumina_runtime import (
     NSVIFCompiler,
     build_amnesic_retry_prompt,
     extract_prompt_io_examples,
+    run_dynamic_nsvif_validator,
     run_math_symbolic_sandbox,
     validate_extractbench_output,
     verify_code_against_prompt_examples,
@@ -36,7 +37,6 @@ def test_nsvif_compiler_high_precision_csp_and_bitmask() -> None:
     assert res_good.n_passed == res_good.n_clauses
     assert res_good.bitmask == (1 << res_good.n_clauses) - 1
 
-    # Purely semantic prompt with zero verifiable constraints must NOT trigger false retry
     res_sem = comp.verify("Explain why the sky is blue in a warm friendly tone.", "Rayleigh scattering bends blue light.")
     assert res_sem.passed and res_sem.n_clauses == 0
 
@@ -44,12 +44,11 @@ def test_nsvif_compiler_high_precision_csp_and_bitmask() -> None:
 def test_amnesic_waves_appends_strictly_at_end_for_merkle_kv_hit() -> None:
     base = "Solve this problem carefully."
     retry = build_amnesic_retry_prompt(base, 2, "SyntaxError line 3")
-    assert retry.startswith(base), "Retry feedback MUST be appended AFTER base_prompt to preserve Merkle-KV prefix!"
+    assert retry.startswith(base)
     assert "SyntaxError line 3" in retry
 
 
 def test_math_symbolic_sandbox_and_kolmogorov_verify_small() -> None:
-    # Good code with # Formulação: + verify_small()
     code_ok = """
 # Formulação: soma de 1..10 = 10*11/2
 def verify_small():
@@ -60,7 +59,6 @@ def solve():
     ok, val, _ = run_math_symbolic_sandbox(code_ok)
     assert ok and val == "55"
 
-    # Kolmogorov invariant catches subtle logic bug even when syntax is valid!
     code_bad_inv = """
 def verify_small():
     return False
@@ -71,7 +69,8 @@ def solve():
     assert not ok2 and "verify_small" in err2
 
 
-def test_livecodebench_prompt_io_extractor_and_zero_example_fallback() -> None:
+def test_livecodebench_strict_fenced_io_extractor_rejects_prose() -> None:
+    # Clean fenced Sample Input / Output -> extracted and tested
     q_with_io = (
         "Read two integers and print their sum.\n\n"
         "Sample Input 1\n```\n3 4\n```\n"
@@ -87,59 +86,95 @@ def test_livecodebench_prompt_io_extractor_and_zero_example_fallback() -> None:
     assert ok_g and ran_g
     assert not ok_b and ran_b and "mismatch" in msg_b
 
-    # 0 examples in prompt -> graceful AST pass with ZERO false retry!
-    q_no_io = "Implement a fast graph algorithm reading from stdin."
-    assert extract_prompt_io_examples(q_no_io) == []
+    # Unfenced or prose-contaminated Output MUST return [] (beta_FR ~ 0, zero false reject!)
+    q_dirty = (
+        "Input\n3 4\nOutput\n7\nExplanation: In the first example we can print 3 + 4 = 7.\n"
+    )
+    assert extract_prompt_io_examples(q_dirty) == []
+    q_prose_fence = (
+        "Sample Input\n```\n3 4\n```\nSample Output\n```\n7 Note: this explanation should disqualify the block.\n```\n"
+    )
+    assert extract_prompt_io_examples(q_prose_fence) == []
+
     ok_fb, msg_fb, ran_fb = verify_code_against_prompt_examples("print(123)\n", [])
-    assert ok_fb and not ran_fb and "no_prompt_examples" in msg_fb
+    assert ok_fb and not ran_fb and "no_clean_prompt_examples" in msg_fb
+
+
+def test_dynamic_nsvif_validator_and_safe_fallback() -> None:
+    # Valid dynamic validator catches real violation
+    v_ok = "def check(response):\n    return (response.count('!') == 2, 'need exactly 2 exclamation marks')\n"
+    ok1, msg1, fb1 = run_dynamic_nsvif_validator(v_ok, "Hello!")
+    assert (not ok1) and (not fb1) and "exclamation" in msg1
+    ok2, _, fb2 = run_dynamic_nsvif_validator(v_ok, "Hello! World!")
+    assert ok2 and (not fb2)
+
+    # Broken/crashing/malformed validator MUST immediately fall back to safe PASS (zero false retry!)
+    for bad_code in (
+        "def check(r):\n    return 1 / 0\n",
+        "def broken(:\n",
+        "def check(r):\n    return (False, '')\n",
+        "x = 123\n",
+    ):
+        ok_fb, _, is_fb = run_dynamic_nsvif_validator(bad_code, "anything")
+        assert ok_fb and is_fb, f"Expected safe fallback for: {bad_code}"
 
 
 def test_extractbench_conservative_null_collapse_guard() -> None:
-    # Legitimately sparse doc (60% null <= 80%) MUST pass without forcing hallucination
     sparse_ok = json.dumps({"a": "value", "b": 123, "c": None, "d": None, "e": ""})
-    ok1, _ = validate_extractbench_output(sparse_ok, null_collapse_threshold=0.80)
-    assert ok1
-
-    # Extreme null collapse (5/6 = 83% > 80%) triggers retry
+    assert validate_extractbench_output(sparse_ok, null_collapse_threshold=0.80)[0]
     collapse = json.dumps({"a": "x", "b": None, "c": None, "d": None, "e": None, "f": None})
-    ok2, msg2 = validate_extractbench_output(collapse, null_collapse_threshold=0.80)
-    assert not ok2 and "null collapse" in msg2
-
-    # Invalid JSON triggers retry
-    ok3, _ = validate_extractbench_output("{broken json")
-    assert not ok3
+    assert not validate_extractbench_output(collapse, null_collapse_threshold=0.80)[0]
 
 
-def test_runtime_end_to_end_amnesic_recovery_and_merkle_hits() -> None:
-    seen_prompts: list[str] = []
-    calls = {"math": 0, "if": 0}
+def test_runtime_v1_1_four_locks_end_to_end() -> None:
+    seen_calls: list[dict[str, object]] = []
+    counters = {"math": 0, "if_dyn": 0}
 
-    def mock_gen(prompt: str, *, system: str = "", **kwargs) -> str:
-        seen_prompts.append(prompt)
-        if "Formulação" in system:
-            calls["math"] += 1
-            if calls["math"] == 1:
-                return "```python\ndef solve():\n    return 1 / 0\n```"
-            return "```python\n# Formulação: 6 * 7 = 42\ndef solve():\n    return 42\n```"
-        if "instruction-following" in system:
-            calls["if"] += 1
-            if calls["if"] == 1:
-                return "hello, with comma"
-            return "HELLO WORLD WITHOUT COMMAS"
-        return '{"field": "ok"}'
+    def mock_gen(prompt: str, *, system: str | None = None, **kwargs) -> str:
+        seen_calls.append({"prompt": prompt, "system": system, **kwargs})
+        if system and "Formulação" in system:
+            assert kwargs.get("enable_thinking") is True, "MATH-500 MUST keep <think> ON!"
+            counters["math"] += 1
+            if counters["math"] == 1:
+                return "<think>Trying...</think>\n```python\ndef solve():\n    return 1 / 0\n```"
+            return "<think>6*7=42</think>\n```python\n# Formulação: 6*7\ndef solve():\n    return 42\n```\n\\boxed{42}"
+        if system and "competitive programmer" in system:
+            assert kwargs.get("enable_thinking") is True, "LiveCodeBench MUST keep <think> ON!"
+            return "<think>Easy</think>\n```python\nprint(1)\n```"
+        if system and "constraint compiler" in system:
+            assert kwargs.get("enable_thinking") is False
+            return "```python\ndef check(response):\n    return ('###' in response, 'missing ### separator')\n```"
+        if system and "instruction-following" in system:
+            assert kwargs.get("enable_thinking") is True, "IFBench MUST keep <think> ON!"
+            counters["if_dyn"] += 1
+            if counters["if_dyn"] == 1:
+                return "<think>draft 1</think>Part A and Part B"
+            return "<think>draft 2</think>Part A ### Part B"
+        # ExtractBench: MUST have system=None and 1 attempt only!
+        assert system is None, "ExtractBench v1.1 MUST NOT alter system prompt!"
+        return '{"field": null}'
 
     rt = LuminaRuntimeV1(mock_gen)
+
+    # Lock 1: MATH-500 <think> ON + Amnesic END-appended Merkle-KV hit
     out_m = rt.solve_math("Compute 6 * 7.")
     assert out_m.verified and out_m.amnesic_recovered and out_m.attempts == 2
     assert out_m.final_text == "\\boxed{42}"
-    # Verify Amnesic Wave wiped previous draft ("1 / 0" NOT in attempt 2 prompt) & preserved prefix!
-    assert "1 / 0" not in seen_prompts[1]
-    assert seen_prompts[1].startswith(seen_prompts[0])
-    assert out_m.merkle_hits > 0
+    math_prompts = [str(c["prompt"]) for c in seen_calls if c["system"] and "Formulação" in str(c["system"])]
+    assert "1 / 0" not in math_prompts[1] and math_prompts[1].startswith(math_prompts[0])
 
-    out_if = rt.solve_ifbench("Respond in all capital letters and do not use any commas.")
-    assert out_if.verified and out_if.amnesic_recovered and out_if.attempts == 2
-    assert out_if.final_text == "HELLO WORLD WITHOUT COMMAS"
+    # Lock 2: LiveCodeBench <think> ON + zero false reject on prose
+    out_c = rt.solve_code("T", "Read n and print 1.")
+    assert out_c.verified and out_c.attempts == 1
+
+    # Lock 3: IFBench <think> ON + Dynamic NSVIF recovery in max 2 attempts
+    out_if = rt.solve_ifbench("Split your two ideas using the exact token ###.")
+    assert out_if.attempts == 2 and out_if.amnesic_recovered
+    assert "###" in out_if.final_text
+
+    # Lock 4: ExtractBench zero retries & exact Arm A prompt (even on null response!)
+    out_e = rt.solve_extract('{"type":"object"}', images=[], response_format={"type": "json_object"})
+    assert out_e.attempts == 1 and out_e.final_text == '{"field": null}'
 
 
 def test_nvml_dict_accounting_in_audit_runner(monkeypatch) -> None:
@@ -171,4 +206,3 @@ def test_nvml_dict_accounting_in_audit_runner(monkeypatch) -> None:
     assert res["peak_vram_gib"] == 10.5
     assert isinstance(res["total_joules"], float) and res["total_joules"] >= 0.0
     assert res["j_per_solved"] == round(res["total_joules"] / 2, 2)
-

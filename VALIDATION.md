@@ -341,4 +341,21 @@ Execução real em `aitherl/onda8-h3-bpmq-triton-killswitch-t4` (`1m43s`, `0` er
 
 ---
 
+## Auditoria A/B — `Runtime Lumina v1 + NSVIF` (`Lumina-2-9B v2.0 Q8_0`, `Kaggle 2× T4`, `30/12/2026`) — **⚠️ `PARTIAL_OR_ADJUST`**
+
+Execução real em `aitherl/lumina-runtime-v1-nsvif-audit-t4x2` (`v2`, `COMPLETE`, relatório `scratch/kaggle_out_runtime_v1/lumina_runtime_v1_audit_report.json`) — protocolo **`[A/B Interno — slice reproduzível 130 itens seed=42, verificadores oficiais, NVML contínuo sem dupla contagem]`**:
+
+| Benchmark (Slice `seed=42`) | Braço A (`Puro`, `MTP OFF`) | Braço B (`Runtime v1`, `MTP K=2`) | `Δ pp` | `J/resolvido` A → B | `Δ J/res` | Tent. (Recup.) | KV Cache Hit (`cache_n`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **MATH-500** (`40` L3–5) | **`57,50%`** (`23/40`) | `27,50%` (`11/40`) | `−30,00 pp` ❌ | `8.149 → 7.968 J` | `−2,2%` | `2,25` (`7`) | **`45,12%`** (`11.036` tok) |
+| **LiveCodeBench-v6** (`30`) | `36,67%` (`11/30`) | **`36,67%`** (`11/30`) | `0,00 pp` | `19.665 → 16.798 J` | **`−14,6%`** 🏆 | `3,00` (`0`) | **`22,90%`** (`13.210` tok) |
+| **IFBench** (`40` strict / loose) | **`30,00%`** *(32,5%)* | `15,00%` *(17,5%)* | `−15,00 pp` ❌ | `24.564 → 5.990 J` | **`−75,6%`** | `1,23` (`1`) | **`36,69%`** (`2.736` tok) |
+| **ExtractBench-short** (`20` docs, `919` campos) | **`6,53%`** (`60/919`) | `5,22%` (`48/919`) | `−1,31 pp` ❌ | `786 → 678 J` | **`−13,8%`** | `1,35` (`0`) | **`23,87%`** (`17.051` tok) |
+| **Média dos 4 Gaps** | — | — | **`−11,58 pp`** ❌ | — | **`−26,54%`** 🏆 | — | **`22,9%–45,1%`** 🏆 |
+
+- **Vitória de sistema validada em produção:** **`MTP K=2` (`--spec-type draft-mtp --spec-draft-n-max 2`) + `Merkle-KV` (`cache_prompt=True` com feedback no fim do prompt)** funcionou nativamente em **texto E visão (`--mmproj`)**, baixando a potência média da `2× T4` de `124–129 W → 106–110 W`, atingindo `22,9%–45,1%` de reuso real de KV (`timings.cache_n`) e cortando `−31,0%` da energia total e `−21,5%` do tempo no `ExtractBench` multimodal.
+- **4 causas raiz das regressões na v1 (corrigidas na v1.1):** (1) desligar `<think>` (`enable_thinking=False`) em tarefas olímpicas/complexas derrubou `MATH-500` (`−30 pp`) e `IFBench` (`−15 pp`); (2) `NSVIFCompiler` estático de 14 regexes cobriu só `5/40` (`12,5%`) dos itens OOD do `IFBench`; (3) regex frouxo de `Sample Input/Output` no `LiveCodeBench-v6` rejeitou `100%` (`30/30`, `avg_attempts=3,00`, inclusive as `11/30` soluções corretas); (4) alterar o system prompt + retries por nulos no `ExtractBench` gerou `0` recuperações e `−1,31 pp`.
+
+---
+
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).

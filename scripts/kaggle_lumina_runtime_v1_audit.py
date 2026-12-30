@@ -304,7 +304,7 @@ def eval_math500_slice(
             att = 1
             ok = wb.grade_math(pred, str(row["answer"]))
         else:
-            out = rt.solve_math(str(row["problem"]), max_tokens=1024)
+            out = rt.solve_math(str(row["problem"]), max_tokens=2048)
             pred = out.final_text
             att = out.attempts
             attempts_sum += att
@@ -358,7 +358,7 @@ def eval_lcb_slice(
             code = wb.extract_python_code(gen_fn(p, max_tokens=2048, enable_thinking=True, cache_prompt=False))
             att = 1
         else:
-            out = rt.solve_code(title, q_content, max_tokens=1536)
+            out = rt.solve_code(title, q_content, max_tokens=2048)
             code = out.final_text
             att = out.attempts
             attempts_sum += att
@@ -471,7 +471,7 @@ def eval_ifbench_slice(
             resp = wa.strip_thinking(raw)
             att = 1
         else:
-            out = rt.solve_ifbench(prompt, max_tokens=1536)
+            out = rt.solve_ifbench(prompt, max_tokens=2048)
             resp = out.final_text
             att = out.attempts
             attempts_sum += att
@@ -611,12 +611,9 @@ def run_smoke_cpu() -> None:
                     return "```python\na, b = map(int, input().split())\nprint(a + b)\n```"
                 return "```python\nprint(2 * int(input()))\n```"
             if "extract the requested fields" in pl:
-                if not is_runtime:
-                    return json.dumps({"vendor": None, "total": None})
-                counters["ext"] += 1
-                if counters["ext"] == 1:
-                    return json.dumps({"vendor": None, "total": None})
                 return json.dumps({"vendor": "Acme", "total": "42.00"})
+            if system and "constraint compiler" in system:
+                return "```python\ndef check(response):\n    return (True, 'ok')\n```"
             if "all capital letters" in pl:
                 if not is_runtime:
                     return "Hello, lumina world."
@@ -653,9 +650,9 @@ def run_smoke_cpu() -> None:
         assert report["arms"]["runtime_lumina_v1"]["MATH-500"]["amnesic_recoveries"] == 1
         assert report["arms"]["runtime_lumina_v1"]["LiveCodeBench-v6"]["amnesic_recoveries"] == 1
         assert report["arms"]["runtime_lumina_v1"]["LiveCodeBench-v6"]["zero_example_fallbacks"] == 1
-        assert report["arms"]["runtime_lumina_v1"]["ExtractBench-short"]["amnesic_recoveries"] == 1
+        assert report["arms"]["runtime_lumina_v1"]["ExtractBench-short"]["avg_attempts"] == 1.0
         assert report["arms"]["runtime_lumina_v1"]["IFBench"]["amnesic_recoveries"] == 1
-        print(f"[SMOKE-CPU] All 4 domains passed! mean_delta_pp=+{summary['mean_delta_pp']} pp", flush=True)
+        print(f"[SMOKE-CPU] Runtime v1.1 all 4 domains passed! mean_delta_pp=+{summary['mean_delta_pp']} pp", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -754,8 +751,8 @@ def run_live_kaggle(
     if_slice = ds_if[:n_if]
 
     report: dict[str, Any] = {
-        "suite": "lumina_runtime_v1_nsvif_audit",
-        "protocol": "[A/B Interno — slice reproduzível seed=42, verificadores oficiais, NVML contínuo sem dupla contagem]",
+        "suite": "lumina_runtime_v1_1_nsvif_audit",
+        "protocol": "[A/B Interno — Runtime v1.1 (4 travas: <think> ON, LCB fenced-only, Dynamic NSVIF safe fallback, ExtractBench puro MTP+Merkle), 130 itens seed=42, NVML contínuo]",
         "model": f"{GGUF_REPO}/{GGUF_FILE} + {MMPROJ_FILE}",
         "slices": {"MATH-500": len(math_slice), "LiveCodeBench-v6": len(lcb_slice), "ExtractBench-short": len(ext_slice), "IFBench": len(if_slice)},
         "ref_step2_scores": REF_STEP2_SCORES,
