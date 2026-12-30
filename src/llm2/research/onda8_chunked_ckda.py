@@ -27,7 +27,14 @@ from llm2.research.principia_primitives import RMSNormFP32, apply_so2_binding
 
 
 class ChunkedAntikytheraCKDALayer(nn.Module):
-    """Exact WY-chunked Antikythera Action-Angle CKDA (O(1) state, zero Python token loop)."""
+    """Exact WY-chunked Symplectic Action-Angle CKDA (O(1) state, zero Python token loop).
+
+    Symplectic separation:
+      - Action heads ([:action_heads], 25%, alpha == 1.0 exact): NO positional phase warp
+        (position-invariant content addressing; optional tiny content-only SO(2) binding).
+      - Angle heads ([action_heads:], 75%, learned alpha in (0,1)): Antikythera positional
+        phase warp theta(pos, ecc_h) for high-precision language modeling.
+    """
 
     def __init__(
         self,
@@ -36,6 +43,7 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         *,
         action_heads: int = 2,
         chunk_size: int = 64,
+        action_content_so2: bool = True,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -43,14 +51,20 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         self.head_dim = dim // n_heads
         self.action_heads = action_heads
         self.chunk_size = int(chunk_size)
+        self.action_content_so2 = bool(action_content_so2)
 
         self.q_proj = nn.Linear(dim, dim, bias=False)
         self.k_proj = nn.Linear(dim, dim, bias=False)
         self.v_proj = nn.Linear(dim, dim, bias=False)
         self.beta_proj = nn.Linear(dim, n_heads, bias=True)
         self.alpha_proj = nn.Linear(dim, n_heads, bias=True)
-        # 1 scalar eccentricity parameter per head (zero theta_proj matrix)
+        # 1 scalar eccentricity parameter per head for Angle heads' positional Antikythera warp
         self.ecc_raw = nn.Parameter(torch.linspace(-0.4, 0.4, n_heads))
+        if self.action_heads > 0 and self.action_content_so2:
+            # Tiny position-invariant content SO(2) binding strictly for Action heads
+            self.action_theta_proj = nn.Linear(dim, self.action_heads * (self.head_dim // 2), bias=False)
+        else:
+            self.action_theta_proj = None
         inv_freq = 1.0 / (10000.0 ** (torch.arange(0, self.head_dim, 2).float() / self.head_dim))
         self.register_buffer("inv_freq", inv_freq, persistent=False)
 
@@ -59,6 +73,20 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         nn.init.constant_(self.alpha_proj.bias, 2.0)
         nn.init.constant_(self.beta_proj.bias, -1.0)
 
+    def _build_theta(self, x: torch.Tensor, bsz: int, seqlen: int, pos_offset: int) -> torch.Tensor:
+        pos = torch.arange(pos_offset, pos_offset + seqlen, device=x.device, dtype=torch.float32)
+        ecc = 0.8 * torch.tanh(self.ecc_raw.float()).unsqueeze(-1)
+        theta_pos = antikythera_warp_angles(pos, ecc, self.inv_freq).expand(bsz, -1, -1, -1)
+        if self.action_heads <= 0:
+            return theta_pos
+        if self.action_theta_proj is not None:
+            theta_act = self.action_theta_proj(x).float().view(bsz, seqlen, self.action_heads, self.head_dim // 2)
+        else:
+            theta_act = torch.zeros(
+                (bsz, seqlen, self.action_heads, self.head_dim // 2), device=x.device, dtype=torch.float32
+            )
+        return torch.cat([theta_act, theta_pos[:, :, self.action_heads :, :]], dim=2)
+
     def forward(
         self,
         x: torch.Tensor,
@@ -66,6 +94,7 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         state: torch.Tensor | None = None,
         pos_offset: int = 0,
         return_state: bool = False,
+        use_sequential: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         bsz, seqlen, _ = x.shape
         q = F.normalize(self.q_proj(x).view(bsz, seqlen, self.n_heads, self.head_dim).float(), dim=-1)
@@ -80,13 +109,11 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
                 [torch.ones_like(alpha[:, :, : self.action_heads]), alpha[:, :, self.action_heads :]], dim=-1
             )
 
-        pos = torch.arange(pos_offset, pos_offset + seqlen, device=x.device, dtype=torch.float32)
-        ecc = 0.8 * torch.tanh(self.ecc_raw.float()).unsqueeze(-1)
-        theta = antikythera_warp_angles(pos, ecc, self.inv_freq).expand(bsz, -1, -1, -1)
+        theta = self._build_theta(x, bsz, seqlen, pos_offset)
         k_rot = apply_so2_binding(k, theta)
         q_rot = apply_so2_binding(q, theta)
 
-        # Layout [B, H, T, D] for dplr_chunked
+        # Layout [B, H, T, D] for dplr_chunked / dplr_sequential
         q_h = q_rot.transpose(1, 2)
         k_h = k_rot.transpose(1, 2)
         v_h = v.transpose(1, 2)
@@ -100,7 +127,7 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         a_h = -beta_h * k_h
         v_in = beta_h * v_h
 
-        if seqlen == 1:
+        if seqlen == 1 or use_sequential:
             out_h, new_state = dplr_sequential(q_h, k_h, v_in, log_w, a_h, k_h, state=state)
         else:
             out_h, new_state = dplr_chunked(

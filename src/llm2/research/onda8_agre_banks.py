@@ -1,0 +1,314 @@
+"""Onda 8 (H2) — AGRE-Offload (Bank S Static Multi-N-gram Host RAM + Async PCIe Prefetch).
+
+Decouples compact reasoning backbone (GPU VRAM) from massive factual n-gram memory (Host RAM):
+  - Bank S: H=4 independent causal hashes over (1,2,3)-grams mapping into a host-RAM table
+    of M_S entries x engram_dim (0 bytes VRAM for table weights & optimizer state).
+  - Training: coalesced torch.unique CPU lookup + GPU bilinear contextual gate with Dropout
+    + sparse CPU Adagrad with decoupled weight decay strictly on touched rows.
+  - Inference (batch=1): zero-stall async PCIe DMA prefetch launched BEFORE layer 0 on a
+    dedicated CUDA copy stream and fused at layer l_inj (hiding CPU+PCIe inside layers 0..l_inj-1).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from llm2.architectures.engram_offload import _HEAD_PRIMES
+from llm2.research.onda8_sandwich import StaticKVCache, TransformerBlock, build_rope_tables
+from llm2.research.principia_lab5 import count_unique_params
+from llm2.research.principia_primitives import RMSNormFP32
+
+
+def hash_causal_ngrams_cpu(
+    tok_cur: torch.Tensor,
+    tok_prev1: torch.Tensor,
+    tok_prev2: torch.Tensor,
+    *,
+    num_entries: int,
+    num_heads: int = 4,
+) -> torch.Tensor:
+    """Deterministic causal (1,2,3)-gram hashes on CPU. Returns int64 [..., num_heads]."""
+    heads = []
+    for h in range(num_heads):
+        p0, p1, p2 = _HEAD_PRIMES[h]
+        # Head 0: unigram+bigram; Heads 1..3: full trigram with distinct primes
+        if h == 0:
+            val = (tok_cur * p0) ^ (tok_prev1 * p1)
+        else:
+            val = (tok_cur * p0) ^ (tok_prev1 * p1) ^ (tok_prev2 * p2)
+        heads.append((val & 0x7FFFFFFF) % num_entries)
+    return torch.stack(heads, dim=-1)
+
+
+class BankSOffloadTable(nn.Module):
+    """Trainable Bank S table living strictly in Host RAM (0 MiB GPU VRAM for table & optimizer)."""
+
+    def __init__(
+        self,
+        *,
+        num_entries: int = 1 << 20,
+        engram_dim: int = 128,
+        d_model: int = 512,
+        d_gate: int = 64,
+        num_heads: int = 4,
+        dropout: float = 0.15,
+        gate_bias_init: float = -4.0,
+        pin_for_eval: bool = False,
+    ) -> None:
+        super().__init__()
+        self.num_entries = int(num_entries)
+        self.engram_dim = int(engram_dim)
+        self.d_model = int(d_model)
+        self.d_gate = int(d_gate)
+        self.num_heads = int(num_heads)
+
+        # Stored as plain Python attributes on CPU (NOT registered parameters/buffers -> never moved to GPU!)
+        self.host_table: torch.Tensor = torch.randn(self.num_entries, self.engram_dim, dtype=torch.float32) * 0.02
+        self.host_acc: torch.Tensor = torch.zeros(self.num_entries, self.engram_dim, dtype=torch.float32)
+        self._eval_table_fp16: torch.Tensor | None = None
+        if pin_for_eval:
+            self.prepare_eval_table(use_fp16=torch.cuda.is_available())
+
+        # Tiny GPU-resident contextual fusion head (~0.19M params for d=512, d_e=128, d_g=64)
+        self.e_norm = RMSNormFP32(self.engram_dim)
+        self.w_up = nn.Linear(self.engram_dim, self.d_model, bias=False)
+        self.v_drop = nn.Dropout(p=dropout)
+        self.w_q = nn.Linear(self.d_model, self.d_gate, bias=False)
+        self.w_k = nn.Linear(self.d_model, self.d_gate, bias=False)
+        self.gate_bias = nn.Parameter(torch.tensor(float(gate_bias_init)))
+
+        self._copy_stream: Any = None
+        self._pinned_stage: torch.Tensor | None = None
+        self._pending_grads: list[tuple[torch.Tensor, torch.Tensor]] = []
+        self._last_uniq_idx: torch.Tensor | None = None
+        self._last_uniq_gpu: torch.Tensor | None = None
+        self.last_gate_mean: float = 0.0
+        self.last_gate_std: float = 0.0
+
+    def host_table_bytes(self) -> int:
+        tbl = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
+        return int(tbl.numel() * tbl.element_size())
+
+    def prepare_eval_table(self, *, use_fp16: bool = True) -> None:
+        t = self.host_table.detach().to(dtype=torch.float16 if use_fp16 else torch.float32).contiguous()
+        if torch.cuda.is_available():
+            t = t.pin_memory()
+        self._eval_table_fp16 = t
+
+    def hash_sequence_cpu(self, token_ids: torch.Tensor) -> torch.Tensor:
+        ids = token_ids.detach().to(device="cpu", dtype=torch.int64)
+        prev1 = F.pad(ids[:, :-1], (1, 0), value=0)
+        prev2 = F.pad(ids[:, :-2], (2, 0), value=0)
+        return hash_causal_ngrams_cpu(ids, prev1, prev2, num_entries=self.num_entries, num_heads=self.num_heads)
+
+    def fetch_sequence(self, token_ids: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+        """Coalesced torch.unique CPU lookup -> GPU [B, T, engram_dim] supporting sparse CPU autograd."""
+        idx_cpu = self.hash_sequence_cpu(token_ids)  # [B, T, H]
+        bsz, seqlen, n_h = idx_cpu.shape
+        uniq_idx, inv = torch.unique(idx_cpu.reshape(-1), return_inverse=True)
+        uniq_cpu = self.host_table.index_select(0, uniq_idx)
+
+        uniq_gpu = uniq_cpu.to(device=device, dtype=dtype, non_blocking=False)
+        inv_gpu = inv.to(device=device, non_blocking=False)
+        if self.training and torch.is_grad_enabled():
+            uniq_gpu = uniq_gpu.detach().requires_grad_(True)
+            self._last_uniq_idx = uniq_idx
+            self._last_uniq_gpu = uniq_gpu
+        else:
+            self._last_uniq_idx = None
+            self._last_uniq_gpu = None
+
+        gathered = uniq_gpu.index_select(0, inv_gpu).view(bsz, seqlen, n_h, self.engram_dim)
+        return gathered.mean(dim=2)
+
+    def capture_microbatch_grad(self) -> None:
+        """Call right after loss.backward() to stage coalesced GPU->CPU grads for the sparse CPU step."""
+        if self._last_uniq_idx is not None and self._last_uniq_gpu is not None and self._last_uniq_gpu.grad is not None:
+            g_cpu = self._last_uniq_gpu.grad.detach().to(device="cpu", dtype=torch.float32)
+            self._pending_grads.append((self._last_uniq_idx, g_cpu))
+        self._last_uniq_idx = None
+        self._last_uniq_gpu = None
+
+    def clear_pending_grads(self) -> None:
+        self._pending_grads.clear()
+        self._last_uniq_idx = None
+        self._last_uniq_gpu = None
+
+    def sparse_adagrad_step(self, *, lr: float = 1.5e-2, weight_decay: float = 0.05, grad_scale: float = 1.0) -> bool:
+        """Apply coalesced Adagrad + decoupled weight decay strictly on touched rows in Host RAM."""
+        if not self._pending_grads:
+            return False
+        inv_scale = 1.0 / max(1e-12, float(grad_scale))
+        all_idx = torch.cat([pair[0] for pair in self._pending_grads], dim=0)
+        all_g = torch.cat([pair[1] for pair in self._pending_grads], dim=0) * inv_scale
+        self._pending_grads.clear()
+
+        if not torch.isfinite(all_g).all():
+            return False
+
+        u_idx, inv = torch.unique(all_idx, return_inverse=True)
+        g_sum = torch.zeros((u_idx.numel(), self.engram_dim), dtype=torch.float32)
+        g_sum.index_add_(0, inv, all_g)
+
+        w_sub = self.host_table.index_select(0, u_idx)
+        acc_sub = self.host_acc.index_select(0, u_idx) + g_sum * g_sum
+        self.host_acc.index_copy_(0, u_idx, acc_sub)
+        w_new = w_sub * (1.0 - lr * weight_decay) - lr * g_sum / (acc_sub.sqrt() + 1e-8)
+        self.host_table.index_copy_(0, u_idx, w_new)
+        return True
+
+    def prefetch_step_async(
+        self,
+        tok_cur: int,
+        tok_prev1: int,
+        tok_prev2: int,
+        *,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> tuple[torch.Tensor, Any]:
+        """Single-token batch=1 CPU lookup + non-blocking PCIe H2D transfer on dedicated CUDA stream."""
+        t0 = torch.tensor([[tok_cur]], dtype=torch.int64)
+        t1 = torch.tensor([[tok_prev1]], dtype=torch.int64)
+        t2 = torch.tensor([[tok_prev2]], dtype=torch.int64)
+        idx = hash_causal_ngrams_cpu(t0, t1, t2, num_entries=self.num_entries, num_heads=self.num_heads).reshape(-1)
+        src = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
+        # Average H=4 rows on CPU -> transfer only 1 vector [1, 1, engram_dim] (256 bytes in fp16!)
+        vec_cpu = src.index_select(0, idx).float().mean(dim=0).view(1, 1, self.engram_dim).to(dtype=dtype)
+
+        if device.type == "cuda":
+            if self._copy_stream is None:
+                self._copy_stream = torch.cuda.Stream(device=device)
+            if (
+                self._pinned_stage is None
+                or self._pinned_stage.shape != vec_cpu.shape
+                or self._pinned_stage.dtype != vec_cpu.dtype
+            ):
+                self._pinned_stage = torch.empty_like(vec_cpu, pin_memory=True)
+            self._pinned_stage.copy_(vec_cpu)
+            with torch.cuda.stream(self._copy_stream):
+                vec_gpu = self._pinned_stage.to(device=device, non_blocking=True)
+                ev = torch.cuda.Event()
+                ev.record(self._copy_stream)
+            return vec_gpu, ev
+        return vec_cpu.to(device=device), None
+
+    def fuse_residual(self, hidden: torch.Tensor, e_s: torch.Tensor, *, record_gate_stats: bool = True) -> torch.Tensor:
+        """Context-dependent bilinear gate residual fusion into GPU stream."""
+        v = self.v_drop(self.w_up(self.e_norm(e_s)))
+        q = self.w_q(hidden).float()
+        k = self.w_k(v).float()
+        logits = (q * k).sum(dim=-1, keepdim=True) / math.sqrt(float(self.d_gate)) + self.gate_bias.float()
+        g = torch.sigmoid(logits).to(hidden.dtype)
+        if record_gate_stats:
+            gd = g.detach().float()
+            self.last_gate_mean = float(gd.mean().item())
+            self.last_gate_std = float(gd.std(unbiased=False).item())
+        return hidden + g * v
+
+    def consume_prefetch(self, hidden: torch.Tensor, handle: tuple[torch.Tensor, Any]) -> torch.Tensor:
+        vec_gpu, ev = handle
+        if ev is not None and hidden.is_cuda:
+            torch.cuda.current_stream(hidden.device).wait_event(ev)
+        return self.fuse_residual(hidden, vec_gpu, record_gate_stats=False)
+
+
+class AGREBankSLM(nn.Module):
+    """Compact dense Transformer backbone coupled with Host-RAM Bank S at mid-layer l_inj."""
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = 50257,
+        dim: int = 512,
+        n_layers: int = 12,
+        n_heads: int = 8,
+        hidden_dim: int = 1536,
+        inject_layer: int = 6,
+        num_entries: int = 1 << 20,
+        engram_dim: int = 128,
+        d_gate: int = 64,
+        dropout: float = 0.15,
+        max_seq_len: int = 1024,
+    ) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_layers = n_layers
+        self.n_heads = n_heads
+        self.head_dim = dim // n_heads
+        self.inject_layer = int(inject_layer)
+        self.max_seq_len = max_seq_len
+
+        self.embed = nn.Embedding(vocab_size, dim)
+        nn.init.normal_(self.embed.weight, 0.0, 0.02)
+        self.blocks = nn.ModuleList([TransformerBlock(dim, n_heads, hidden_dim, ffn_type="swiglu") for _ in range(n_layers)])
+        self.bank_s = BankSOffloadTable(
+            num_entries=num_entries,
+            engram_dim=engram_dim,
+            d_model=dim,
+            d_gate=d_gate,
+            num_heads=4,
+            dropout=dropout,
+            gate_bias_init=-4.0,
+        )
+        self.final_norm = RMSNormFP32(dim)
+        self.lm_head = nn.Linear(dim, vocab_size, bias=False)
+        self.lm_head.weight = self.embed.weight
+
+        cos, sin = build_rope_tables(max_seq_len, self.head_dim)
+        self.register_buffer("rope_cos", cos, persistent=False)
+        self.register_buffer("rope_sin", sin, persistent=False)
+
+    @property
+    def num_kv_slots(self) -> int:
+        return self.n_layers
+
+    def allocate_kv_cache(self, max_seq_len: int | None = None, *, device: torch.device, dtype: torch.dtype) -> StaticKVCache:
+        return StaticKVCache(self.num_kv_slots, self.n_heads, max_seq_len or self.max_seq_len, self.head_dim, device=device, dtype=dtype)
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        t = input_ids.shape[1]
+        cos = self.rope_cos[:t][None, None, :, :]
+        sin = self.rope_sin[:t][None, None, :, :]
+        x = self.embed(input_ids)
+        e_s = self.bank_s.fetch_sequence(input_ids, device=x.device, dtype=x.dtype)
+        for i, blk in enumerate(self.blocks):
+            if i == self.inject_layer:
+                x = self.bank_s.fuse_residual(x, e_s, record_gate_stats=True)
+            x, _ = blk.forward_full(x, cos, sin)
+        return self.lm_head(self.final_norm(x))
+
+    def decode_step(
+        self,
+        token_id_gpu: torch.Tensor,
+        tok_cur_int: int,
+        tok_prev1_int: int,
+        tok_prev2_int: int,
+        pos_buf: torch.Tensor,
+        kv_cache: StaticKVCache,
+    ) -> torch.Tensor:
+        """Single-token batch=1 decode overlapping Bank S async PCIe DMA with layers 0..inject_layer-1."""
+        x = self.embed(token_id_gpu)
+        handle = self.bank_s.prefetch_step_async(
+            tok_cur_int, tok_prev1_int, tok_prev2_int, device=x.device, dtype=x.dtype
+        )
+        cos = self.rope_cos.index_select(0, pos_buf).view(1, 1, 1, -1)
+        sin = self.rope_sin.index_select(0, pos_buf).view(1, 1, 1, -1)
+        mask = kv_cache.mask_for_pos(pos_buf)
+        for i, blk in enumerate(self.blocks):
+            if i == self.inject_layer:
+                x = self.bank_s.consume_prefetch(x, handle)
+            x = blk.decode_step(x, cos, sin, kv_cache.k[i], kv_cache.v[i], pos_buf, mask, update_kv=True)
+        return self.lm_head(self.final_norm(x))
+
+
+__all__ = [
+    "AGREBankSLM",
+    "BankSOffloadTable",
+    "count_unique_params",
+    "hash_causal_ngrams_cpu",
+]

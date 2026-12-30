@@ -276,4 +276,28 @@ Execução real em `aitherl/onda8-h1-sandwich-killswitch-t4x2` (`18m31s`, `0` er
 
 ---
 
+## Onda 8 — Kill-Switch H4 (`WY-Chunked Antikythera Action-Angle CKDA`, `Kaggle 2× Tesla T4`, `30/12/2026`)
+
+Execução real em `aitherl/onda8-h4-chunked-ckda-killswitch-t4x2` (`33m10s`, `0` erros, relatório `scratch/kaggle_out_onda8_h4/onda8_h4_killswitch_report.json`):
+
+### Parte 1 (Paridade & Throughput `65M` `3:1`) — **✅ `CANDIDATE_MODAL_L4_A100`**
+- **Paridade exata CUDA vs sequencial:** `chunk_32` (`fwd_err = 1,67e-6`, `grad_err = 4,77e-6`, `7.507 tok/s`), **`chunk_64`** (`fwd_err = 1,79e-6`, `grad_err = 4,77e-6`, **`8.585,3 tok/s`** = **`10,42×`** sobre `824 tok/s` da Onda 7, `0` NaN em `915` passos, `8.461 MiB` VRAM). Faixa `8.000–11.000 tok/s` esperada na `T4` por ausência de TF32 em `dplr_chunked` FP32.
+
+### Parte 2 (`4× OOD Recall` `T192 → 384 → 768`) — **❌ Bug Descoberto & Corrigido**
+- `chunk_64` rodou **`8,05×` mais rápido** (`26,53s` vs `213,54s` no Lab 1), mas caiu para `T192 36,78% / T384 20,57% / T768 23,24%`.
+- **Causa raiz:** `Antikythera-Warp` aplicou rotação posicional $\theta(\text{pos}, e_h)$ também nas **cabeças Action (`25%`, $\alpha \equiv 1$)**, embaralhando a fase das chaves entre `pos=2` e `pos=760`. **Fix aplicado em `onda8_chunked_ckda.py`:** cabeças Action (`25%`) sem warp posicional (endereçamento por conteúdo) e cabeças Angle (`75%`) com `Antikythera-Warp` posicional; verificação rápida (`~30s`) agendada no cabeçalho do kernel da H2.
+
+### Parte 3 (`15M` Tokens Únicos `FineWeb-Edu` + `WikiText-103` OOD, `step=915`, `SwiGLU` puro) — **🏆 `−41,06 FW_PPL` (`−16,3%`)**
+
+| Modelo (`L=12, d=512, h=1536`, `chunk=64`) | Backbone | `5M` `FW_PPL` | `10M` `FW_PPL` | **`15M` `FW_PPL` (↓)** | **`15M` `WT_PPL` OOD (↓)** | Treino (`tok/s`) | `mJ/tok` | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `baseline_dense_bpe` *(ref Onda 7B)* | `40,91M` | `576,53` | `341,10` | `251,94` | `1.250,21` | `15.815` | `4,13` | `5.379 MiB` |
+| `sl_swiglu_kv2` *(ref H1, `4L`)* | `13,64M` | `549,19` | `325,85` | `239,89` | `1.165,46` | `16.168` | `4,08` | `4.940 MiB` |
+| **`h4_sack_interleaved`** *(`L=3,7,11` globais)* | `40,99M` | **`511,66`** | **`291,50`** | **`210,88`** (`−41,06` 🏆) | `1.074,91` (`−175,30`) | `8.390` | `8,00` | `8.464 MiB` |
+| **`h4_sack_top3`** *(`L=9,10,11` globais topo)* | `40,99M` | `517,88` | `293,74` | **`212,82`** (`−39,12`) | **`1.049,65`** (`−200,56` 🏆) | `8.154` | `8,17` | `8.464 MiB` |
+
+- **Fila Modal (`L4`/`A100` `BF16`):** `h4_sack_top3` empatou em `FW_PPL` (`+0,9%`) e **venceu `interleaved` em OOD (`−25,26 WT_PPL`)**, destravando o duelo definitivo de **`100M` tokens `BF16`** comparando `h4_sack_interleaved` (KV `int4` por camada estilo MLA `c_{t,l}`) vs `h4_sack_top3` (KV `int4` cross-layer compartilhado ancorado em `L=9` estilo `The 2KB Token`), já com a versão corrigida Action/Angle.
+
+---
+
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).

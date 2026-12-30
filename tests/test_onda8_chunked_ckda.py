@@ -16,30 +16,40 @@ from llm2.research.principia_lab3a import AntikytheraCKDALayer
 def test_chunked_matches_sequential_forward_and_backward() -> None:
     torch.manual_seed(42)
     dim, n_heads, action_heads = 64, 4, 1
-    seq_ref = AntikytheraCKDALayer(dim, n_heads=n_heads, action_heads=action_heads)
-    for chunk_size in (16, 32):
-        chk = ChunkedAntikytheraCKDALayer(dim, n_heads=n_heads, action_heads=action_heads, chunk_size=chunk_size)
-        chk.load_state_dict(seq_ref.state_dict())
+    for content_so2 in (False, True):
+        for chunk_size in (16, 32):
+            chk = ChunkedAntikytheraCKDALayer(
+                dim, n_heads=n_heads, action_heads=action_heads, chunk_size=chunk_size, action_content_so2=content_so2
+            )
+            x1 = torch.randn(2, 40, dim, requires_grad=True)
+            x2 = x1.detach().clone().requires_grad_(True)
 
-        x1 = torch.randn(2, 40, dim, requires_grad=True)
-        x2 = x1.detach().clone().requires_grad_(True)
+            y1 = chk(x1, use_sequential=True)
+            y1.sum().backward()
+            g1_x = x1.grad.detach().clone()  # type: ignore[union-attr]
+            g1_params = {n: p.grad.detach().clone() for n, p in chk.named_parameters() if p.grad is not None}
+            chk.zero_grad(set_to_none=True)
 
-        y1 = seq_ref(x1)
-        y2 = chk(x2)
-        fwd_err = (y1 - y2).abs().max().item()
-        assert fwd_err < 1e-4, f"Forward mismatch (chunk={chunk_size}): {fwd_err}"
+            y2 = chk(x2, use_sequential=False)
+            fwd_err = (y1.detach() - y2.detach()).abs().max().item()
+            assert fwd_err < 1e-4, f"Forward mismatch (so2={content_so2}, chunk={chunk_size}): {fwd_err}"
 
-        y1.sum().backward()
-        y2.sum().backward()
-        assert x1.grad is not None and x2.grad is not None
-        grad_err = (x1.grad - x2.grad).abs().max().item()
-        assert grad_err < 1e-3, f"Input grad mismatch (chunk={chunk_size}): {grad_err}"
-        for (n1, p1), (n2, p2) in zip(seq_ref.named_parameters(), chk.named_parameters()):
-            assert n1 == n2 and p1.grad is not None and p2.grad is not None
-            perr = (p1.grad - p2.grad).abs().max().item()
-            assert perr < 1e-3, f"Param grad mismatch in {n1} (chunk={chunk_size}): {perr}"
-            p1.grad = None
-            p2.grad = None
+            y2.sum().backward()
+            assert x2.grad is not None
+            grad_err = (g1_x - x2.grad).abs().max().item()
+            assert grad_err < 1e-3, f"Input grad mismatch (so2={content_so2}, chunk={chunk_size}): {grad_err}"
+            for n, p in chk.named_parameters():
+                assert p.grad is not None and n in g1_params
+                perr = (g1_params[n] - p.grad).abs().max().item()
+                assert perr < 1e-3, f"Param grad mismatch in {n} (so2={content_so2}, chunk={chunk_size}): {perr}"
+
+    # Also verify Action heads have zero positional dependence on theta
+    layer = ChunkedAntikytheraCKDALayer(64, n_heads=4, action_heads=1, action_content_so2=True).eval()
+    x_const = torch.randn(1, 1, 64).expand(1, 8, 64)
+    th0 = layer._build_theta(x_const, 1, 8, pos_offset=0)
+    th500 = layer._build_theta(x_const, 1, 8, pos_offset=500)
+    assert (th0[:, :, :1, :] - th500[:, :, :1, :]).abs().max().item() == 0.0
+    assert (th0[:, :, 1:, :] - th500[:, :, 1:, :]).abs().max().item() > 1e-2
 
 
 def test_single_step_decode_matches_chunked_forward() -> None:
