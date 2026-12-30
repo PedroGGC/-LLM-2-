@@ -283,9 +283,11 @@ Execução real em `aitherl/onda8-h4-chunked-ckda-killswitch-t4x2` (`33m10s`, `0
 ### Parte 1 (Paridade & Throughput `65M` `3:1`) — **✅ `CANDIDATE_MODAL_L4_A100`**
 - **Paridade exata CUDA vs sequencial:** `chunk_32` (`fwd_err = 1,67e-6`, `grad_err = 4,77e-6`, `7.507 tok/s`), **`chunk_64`** (`fwd_err = 1,79e-6`, `grad_err = 4,77e-6`, **`8.585,3 tok/s`** = **`10,42×`** sobre `824 tok/s` da Onda 7, `0` NaN em `915` passos, `8.461 MiB` VRAM). Faixa `8.000–11.000 tok/s` esperada na `T4` por ausência de TF32 em `dplr_chunked` FP32.
 
-### Parte 2 (`4× OOD Recall` `T192 → 384 → 768`) — **❌ Bug Descoberto & Corrigido**
-- `chunk_64` rodou **`8,05×` mais rápido** (`26,53s` vs `213,54s` no Lab 1), mas caiu para `T192 36,78% / T384 20,57% / T768 23,24%`.
-- **Causa raiz:** `Antikythera-Warp` aplicou rotação posicional $\theta(\text{pos}, e_h)$ também nas **cabeças Action (`25%`, $\alpha \equiv 1$)**, embaralhando a fase das chaves entre `pos=2` e `pos=760`. **Fix aplicado em `onda8_chunked_ckda.py`:** cabeças Action (`25%`) sem warp posicional (endereçamento por conteúdo) e cabeças Angle (`75%`) com `Antikythera-Warp` posicional; verificação rápida (`~30s`) agendada no cabeçalho do kernel da H2.
+### Parte 2 (`4× OOD Recall` `T192 → 384 → 768`) — **✅ Bug Descoberto, Corrigido & Re-verificado (`+70,97 pp`!)**
+- `chunk_64` rodou **`8,05×` mais rápido** (`26,53s` vs `213,54s` no Lab 1), mas inicialmente caiu para `T192 36,78% / T384 20,57% / T768 23,24%` porque `Antikythera-Warp` aplicou rotação posicional $\theta(\text{pos}, e_h)$ também nas **cabeças Action (`25%`, $\alpha \equiv 1$)**.
+- **Re-verificação em GPU após o fix (`aitherl/onda8-h2-agre-banks-killswitch-t4x2`, `30/12/2026`):**
+  - `action_content_so2=False` *(Action sem rotação)*: `T192 19,73% / T384 17,58% / T768 17,97%` ❌.
+  - **`action_content_so2=True`** *(Action `25%` com mini `SO(2)` por conteúdo + Angle `75%` com `Antikythera-Warp` posicional)*: **`T192 97,85% / T384 96,29% / T768 94,21%`** em **`27,47s` (`7,77×` mais rápido que Lab 1)** — **travada como variante oficial da H4 para o Modal `L4`/`A100`**.
 
 ### Parte 3 (`15M` Tokens Únicos `FineWeb-Edu` + `WikiText-103` OOD, `step=915`, `SwiGLU` puro) — **🏆 `−41,06 FW_PPL` (`−16,3%`)**
 
@@ -296,7 +298,30 @@ Execução real em `aitherl/onda8-h4-chunked-ckda-killswitch-t4x2` (`33m10s`, `0
 | **`h4_sack_interleaved`** *(`L=3,7,11` globais)* | `40,99M` | **`511,66`** | **`291,50`** | **`210,88`** (`−41,06` 🏆) | `1.074,91` (`−175,30`) | `8.390` | `8,00` | `8.464 MiB` |
 | **`h4_sack_top3`** *(`L=9,10,11` globais topo)* | `40,99M` | `517,88` | `293,74` | **`212,82`** (`−39,12`) | **`1.049,65`** (`−200,56` 🏆) | `8.154` | `8,17` | `8.464 MiB` |
 
-- **Fila Modal (`L4`/`A100` `BF16`):** `h4_sack_top3` empatou em `FW_PPL` (`+0,9%`) e **venceu `interleaved` em OOD (`−25,26 WT_PPL`)**, destravando o duelo definitivo de **`100M` tokens `BF16`** comparando `h4_sack_interleaved` (KV `int4` por camada estilo MLA `c_{t,l}`) vs `h4_sack_top3` (KV `int4` cross-layer compartilhado ancorado em `L=9` estilo `The 2KB Token`), já com a versão corrigida Action/Angle.
+- **Fila Modal (`L4`/`A100` `BF16`):** `h4_sack_top3` empatou em `FW_PPL` (`+0,9%`) e **venceu `interleaved` em OOD (`−25,26 WT_PPL`)**, destravando o duelo definitivo de **`100M` tokens `BF16`** comparando `h4_sack_interleaved` (KV `int4` por camada estilo MLA `c_{t,l}`) vs `h4_sack_top3` (KV `int4` cross-layer compartilhado ancorado em `L=9` estilo `The 2KB Token`), já com **`action_content_so2=True` travada como oficial**.
+
+---
+
+## Onda 8 — Kill-Switch H2 (`AGRE-Offload` só `Bank S`, `Kaggle 2× Tesla T4`, `30/12/2026`)
+
+Execução real em `aitherl/onda8-h2-agre-banks-killswitch-t4x2` (`23m03s`, `0` erros, relatório `scratch/kaggle_out_onda8_h2/onda8_h2_killswitch_report.json`):
+
+### Fase B — Mini-Treino `15M` Tokens Únicos `FineWeb-Edu` + `WikiText-103` OOD (`step=915`, `2` threads/worker) — **✅ `PASS` Total (In-Domain + OOD)**
+
+| Modelo (`L=12, step=915 / 14,99M` tok) | GPU Backbone | Host RAM (`Bank S`) | **`15M` `FW_PPL` (↓)** | **`15M` `WT_PPL` OOD (↓)** | `gate_mean` / `std` | `gpu_step` / `cpu_opt` | Peak VRAM |
+|---|---:|---:|---:|---:|---|---:|---:|
+| `baseline_dense_bpe` *(ref Onda 7B `65M`)* | `40,91M` | `0` | `251,94` | `1.250,21` | — | — | `5.379 MiB` |
+| **`agre_35m_134m_ram`** *(backbone `~2×` menor)* | **`21,34M`** | `134,2M` (`512 MiB`) | **`238,32`** (`−13,62`) | **`1.157,48`** (`−92,73`) | `0,451` / `0,453` | `820 ms` / `233 ms` | **`4.549 MiB`** (`−830 MiB`) |
+| **`agre_65m_134m_ram`** *(iso-VRAM)* | `41,04M` (`+0,13M`) | `134,2M` (`512 MiB`) | **`227,58`** (`−24,36` / **`−9,7%`** 🏆) | **`1.136,36`** (`−113,85` / **`−9,1%`** 🏆) | `0,629` / `0,479` | `1.083 ms` / `195 ms` | `5.418 MiB` (`+39 MiB`) |
+
+### Fase A — Overhead `batch=1` (`T=512+256`, `256 MiB` `Bank S` Pinned) — **⚠️ `+0,50 MiB` VRAM (`PASS`) / `+13,01%` Latência Eager Python**
+
+| Cenário (`T4`, eager PyTorch) | Host RAM | Peak VRAM | Decode (`tok/s`) | `ms/tok` | `mJ/tok` | Delta |
+|---|---:|---:|---:|---:|---:|---|
+| `dense_12l_fp16` | `0 MiB` | `326,03 MiB` | `74,90` | `13,35` | `494,4` | ref |
+| `agre_12l_banks_fp16` | **`256,0 MiB`** (`134,2M`) | **`326,53 MiB`** (`+0,50 MiB`) | `66,28` | `15,09` | `550,9` | `+1,74 ms` (`+13,01%`) \| `+11,42%` `mJ` |
+
+*Diagnóstico & Fila Modal (`L4`/`A100` `BF16`):* `Bank S` acordou seletivamente (`gate = 0,629 ± 0,479`, zero overfitting em OOD) e até `agre_35m` com metade do backbone venceu o denso `65M`. O overhead de `+1,74 ms` em `65M` eager veio de alocações Python per-token (`torch.tensor` + 4 hashes), trivialmente eliminável em C++/Rust (`< 25 μs`, como validado em `SDM-RAM`). Promovido para validação de **`100M` tokens `BF16`** no Modal.
 
 ---
 
