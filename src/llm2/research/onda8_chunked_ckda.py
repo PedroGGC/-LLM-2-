@@ -1,0 +1,194 @@
+"""Onda 8 (H4) — WY-Chunked Antikythera Action-Angle CKDA & 3:1 Hybrid LM (Pure SwiGLU).
+
+Algebraic identity with AntikytheraCKDALayer (principia_lab3a.py):
+    S_t = alpha_t * S_{t-1} + beta_t * (v_t - S_{t-1} k_t) k_t^T
+        = S_{t-1} (alpha_t I) + (S_{t-1} (-beta_t k_t)) k_t^T + (beta_t v_t) k_t^T
+
+Because beta_t = sigmoid(beta_proj(x)) is strictly in (0, 1) and alpha_t is in (0, 1]
+(with Action heads pinned to alpha_t == 1.0 exact), the eigenvalue along unit key k_t is
+alpha_t - beta_t in (-1, 1) — strictly contractive without needing alpha*beta factorization.
+
+Delegates the chunked triangular solve + inter-chunk matmul directly to our validated
+llm2.architectures.state_kernels.dplr_chunked (use_triton=False, cuBLAS FP32 internal).
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from llm2.architectures.state_kernels import dplr_chunked, dplr_sequential
+from llm2.research.principia_lab3a import antikythera_warp_angles
+from llm2.research.principia_lab5 import RoPEAttention, SwiGLUFFN, count_unique_params
+from llm2.research.principia_primitives import RMSNormFP32, apply_so2_binding
+
+
+class ChunkedAntikytheraCKDALayer(nn.Module):
+    """Exact WY-chunked Antikythera Action-Angle CKDA (O(1) state, zero Python token loop)."""
+
+    def __init__(
+        self,
+        dim: int,
+        n_heads: int = 8,
+        *,
+        action_heads: int = 2,
+        chunk_size: int = 64,
+    ) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_heads = n_heads
+        self.head_dim = dim // n_heads
+        self.action_heads = action_heads
+        self.chunk_size = int(chunk_size)
+
+        self.q_proj = nn.Linear(dim, dim, bias=False)
+        self.k_proj = nn.Linear(dim, dim, bias=False)
+        self.v_proj = nn.Linear(dim, dim, bias=False)
+        self.beta_proj = nn.Linear(dim, n_heads, bias=True)
+        self.alpha_proj = nn.Linear(dim, n_heads, bias=True)
+        # 1 scalar eccentricity parameter per head (zero theta_proj matrix)
+        self.ecc_raw = nn.Parameter(torch.linspace(-0.4, 0.4, n_heads))
+        inv_freq = 1.0 / (10000.0 ** (torch.arange(0, self.head_dim, 2).float() / self.head_dim))
+        self.register_buffer("inv_freq", inv_freq, persistent=False)
+
+        self.out_proj = nn.Linear(dim, dim, bias=False)
+        self.norm = RMSNormFP32(dim)
+        nn.init.constant_(self.alpha_proj.bias, 2.0)
+        nn.init.constant_(self.beta_proj.bias, -1.0)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        *,
+        state: torch.Tensor | None = None,
+        pos_offset: int = 0,
+        return_state: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        bsz, seqlen, _ = x.shape
+        q = F.normalize(self.q_proj(x).view(bsz, seqlen, self.n_heads, self.head_dim).float(), dim=-1)
+        k = F.normalize(self.k_proj(x).view(bsz, seqlen, self.n_heads, self.head_dim).float(), dim=-1)
+        v = self.v_proj(x).view(bsz, seqlen, self.n_heads, self.head_dim).float()
+
+        # beta strictly in (0, 1) via sigmoid; alpha in (0, 1] with Action heads pinned to 1.0 exact.
+        beta = torch.sigmoid(self.beta_proj(x).float())
+        alpha = torch.sigmoid(self.alpha_proj(x).float())
+        if self.action_heads > 0:
+            alpha = torch.cat(
+                [torch.ones_like(alpha[:, :, : self.action_heads]), alpha[:, :, self.action_heads :]], dim=-1
+            )
+
+        pos = torch.arange(pos_offset, pos_offset + seqlen, device=x.device, dtype=torch.float32)
+        ecc = 0.8 * torch.tanh(self.ecc_raw.float()).unsqueeze(-1)
+        theta = antikythera_warp_angles(pos, ecc, self.inv_freq).expand(bsz, -1, -1, -1)
+        k_rot = apply_so2_binding(k, theta)
+        q_rot = apply_so2_binding(q, theta)
+
+        # Layout [B, H, T, D] for dplr_chunked
+        q_h = q_rot.transpose(1, 2)
+        k_h = k_rot.transpose(1, 2)
+        v_h = v.transpose(1, 2)
+        beta_h = beta.transpose(1, 2).unsqueeze(-1)
+        alpha_h = alpha.transpose(1, 2).unsqueeze(-1)
+
+        log_w = torch.log(alpha_h.clamp_min(1e-6))
+        if self.action_heads > 0:
+            # Guarantee exact 0.0 (exp(0)=1.0) on Action heads without rounding noise
+            log_w = torch.cat([torch.zeros_like(log_w[:, : self.action_heads]), log_w[:, self.action_heads :]], dim=1)
+        a_h = -beta_h * k_h
+        v_in = beta_h * v_h
+
+        if seqlen == 1:
+            out_h, new_state = dplr_sequential(q_h, k_h, v_in, log_w, a_h, k_h, state=state)
+        else:
+            out_h, new_state = dplr_chunked(
+                q_h,
+                k_h,
+                v_in,
+                log_w,
+                a_h,
+                k_h,
+                state=state,
+                chunk_size=self.chunk_size,
+                use_triton=False,
+            )
+
+        out = out_h.transpose(1, 2).contiguous().view(bsz, seqlen, self.dim).to(x.dtype)
+        y = self.out_proj(self.norm(out))
+        if return_state:
+            return y, new_state
+        return y
+
+
+class HybridAntikytheraLM(nn.Module):
+    """3:1 Hybrid LM: 9L ChunkedAntikytheraCKDA + 3L RoPEAttention + pure SwiGLU (no Haar-FFN).
+
+    Supports two clean global-layer placements to test before Modal int4 KV compression:
+      - "interleaved": global attention at layers (l % 4 == 3), i.e., L = 3, 7, 11 for L=12.
+      - "top_global":  9L recurrent followed by 3L global clustered at L = 9, 10, 11 (for shared 2KB-KV).
+    """
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = 50257,
+        dim: int = 512,
+        n_layers: int = 12,
+        n_heads: int = 8,
+        hidden_dim: int = 1536,
+        action_heads: int = 2,
+        chunk_size: int = 64,
+        layout: Literal["interleaved", "top_global"] = "interleaved",
+    ) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_layers = n_layers
+        self.layout = layout
+        self.chunk_size = int(chunk_size)
+
+        self.embed = nn.Embedding(vocab_size, dim)
+        nn.init.normal_(self.embed.weight, 0.0, 0.02)
+
+        n_global = max(1, n_layers // 4)
+        if layout == "interleaved":
+            global_set = {l for l in range(n_layers) if (l % 4 == 3)}
+        elif layout == "top_global":
+            global_set = set(range(n_layers - n_global, n_layers))
+        else:
+            raise ValueError(f"Unknown layout: {layout}")
+        self.global_layer_indices = sorted(global_set)
+
+        self.n1 = nn.ModuleList([RMSNormFP32(dim) for _ in range(n_layers)])
+        self.n2 = nn.ModuleList([RMSNormFP32(dim) for _ in range(n_layers)])
+        self.mixers = nn.ModuleList()
+        self.ffns = nn.ModuleList()
+        for l_idx in range(n_layers):
+            if l_idx in global_set:
+                self.mixers.append(RoPEAttention(dim, n_heads))
+            else:
+                self.mixers.append(
+                    ChunkedAntikytheraCKDALayer(
+                        dim, n_heads=n_heads, action_heads=action_heads, chunk_size=chunk_size
+                    )
+                )
+            self.ffns.append(SwiGLUFFN(dim, hidden_dim))
+
+        self.final_norm = RMSNormFP32(dim)
+        self.lm_head = nn.Linear(dim, vocab_size, bias=False)
+        self.lm_head.weight = self.embed.weight
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        x = self.embed(input_ids)
+        for n1, mix, n2, ffn in zip(self.n1, self.mixers, self.n2, self.ffns):
+            x = x + mix(n1(x))
+            x = x + ffn(n2(x))
+        return self.lm_head(self.final_norm(x))
+
+
+__all__ = [
+    "ChunkedAntikytheraCKDALayer",
+    "HybridAntikytheraLM",
+    "count_unique_params",
+]

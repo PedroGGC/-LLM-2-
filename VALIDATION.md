@@ -247,4 +247,33 @@ Campanha completa de falsificação empírica (`scripts/kaggle_principia_lab2a.p
 
 ---
 
+## Onda 8 — Kill-Switch H1 (`SL-ReLU2-DEQ`, `Kaggle 2× Tesla T4`, `30/12/2026`)
+
+Execução real em `aitherl/onda8-h1-sandwich-killswitch-t4x2` (`18m31s`, `0` erros, `CUDA Graph` com `StaticKVCache` + `pos_buf` GPU + Triton `int8_group_linear` com `keep_weights_in_l2=True`; relatório `scratch/kaggle_out_onda8_h1/onda8_h1_killswitch_report.json`):
+
+### Fase B — Mini-Treino `15M` Tokens Únicos `FineWeb-Edu` (`step=915`, protocolo idêntico à Onda 7B) — **✅ `PASS`**
+
+| Modelo (`L_eff=12, d=512, h=1536`) | Backbone | `KV` slots | `5M` `FW_PPL` | `10M` `FW_PPL` | **`15M` `FW_PPL` (↓)** | **`15M` `WT_PPL` OOD (↓)** | Treino (`tok/s`) | Eval (`tok/s`) | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `deq_anderson_bpe` *(ref Onda 7B, `Haar`)* | `3,41M` | — | `578,96` | `347,82` | `262,02` | — | `25.536` | `41.535` | `3.867 MiB` |
+| `baseline_dense_bpe` *(ref Onda 7B, `12L`)* | `40,91M` | `12` | `576,53` | `341,10` | `251,94` | `1.250,21` | `15.815` | `25.260` | `5.379 MiB` |
+| **`sl_swiglu_kv0`** *(H1, `4L`, KV fixo)* | **`13,64M` (`3,00×` menor)** | **`4`** | `559,55` | `331,72` | **`245,75`** (`−6,19`) | **`1.186,26`** (`−63,95`) | **`16.961`** | **`29.482`** | **`4.876 MiB`** |
+| **`sl_swiglu_kv2`** *(H1, `4L`, KV a cada 2)* | **`13,64M` (`3,00×` menor)** | **`8`** | **`549,19`** | **`325,85`** | **`239,89`** (**`−12,05`** 🏆) | **`1.165,46`** (**`−84,75`** 🏆) | `16.168` | `28.045` | `4.940 MiB` |
+
+### Fase A — Duelo `INT8 vs INT8` (`batch=1`, `T=512+256`, `CUDA Graph`) — **⚠️ `INCONCLUSIVA` (`latency-bound` em `d=512` na `T4`)**
+
+| Cenário (`T4`, `4 MiB` L2) | `Core` (`MiB`) | `Backbone` (`MiB`) | `KV` (`MiB`) | Decode (`tok/s`) | `ms/tok` | `W` | `mJ/tok` |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `dense_12l_int8_bb` *(mesmo kernel Triton)* | `40,24` | `40,24` | `18,38` | `361,99` | `2,7625` | `48,38` | `133,65` |
+| `sandwich_1l_int8_kv0_bb` *(`Core < 4 MiB` L2)* | **`3,35`** | **`10,08`** | **`4,59`** | `369,29` (`1,020×`) | `2,7079` | `48,24` | `130,63` (`−2,26%`) |
+| `sandwich_1l_int8_kv2_bb` | `3,35` | `10,08` | `10,72` | `348,31` (`0,962×`) | `2,8710` | `48,15` | `138,24` |
+| `dense_12l_fp16_bb` / `sandwich_1l_fp16_kv0_bb` | `78,02` / `6,50` | `78,02` / `19,53` | `18,38` / `4,59` | `347,93` / `356,98` (`1,026×`) | `2,874` / `2,801` | `52,60` / `52,35` | `151,18` / `146,65` |
+
+*Diagnóstico & Fila do Modal (`L4`/`A100` `BF16`):*
+- **Fase B `PASS`:** `sl_swiglu_kv2` superou o denso `12L` em `−12,05 FW_PPL` e `−84,75 WT_PPL` OOD com `3,00×` menos backbone e `−439 MiB` VRAM (`kv2` venceu `kv0` por `−5,86 FW_PPL`). Pela Lei dos `100M+` tokens, segue promovido para validação definitiva de `100M` tokens.
+- **Fase A inconclusiva (não `KILL`):** em `d=512`, `~96%` do tempo (`~2,65 ms` de `2,76 ms`) foi latência fixa de ~220 micro-kernels/token (cortar `37,8 MiB` entre `FP16` e `INT8` economizou só `0,112 ms` = `354 GB/s` de DRAM), tornando impossível observar ganho de L2 hit nessa dimensão na `T4`.
+- **Fila Modal (`L4`/`A100` `BF16`, `40–48 MiB` L2):** (1) treino completo `100M` tokens `FineWeb-Edu` de **`sl_swiglu_kv2`** (+ ablação `kv0` e `iso-VRAM`) contra `baseline_dense_bpe` (`72,86`); (2) duelo físico de L2 residency em escala real **DRAM-bound (`d=1536–2048` Q4/INT8 com `Core < 40 MiB` L2)**.
+
+---
+
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).
