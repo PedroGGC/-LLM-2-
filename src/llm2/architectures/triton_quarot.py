@@ -215,6 +215,7 @@ if HAS_TRITON:
         HAS_BIAS: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
+        WEIGHT_EVICT_LAST: tl.constexpr = False,
     ):
         """Fused INT8 per-group matvec for Lumina-Q8/Q6/Q5 decode (1 scale load per group, L2-pinned x)."""
         pid_n = tl.program_id(0)
@@ -225,42 +226,74 @@ if HAS_TRITON:
         if GROUPS_PER_TILE == 1:
             acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
             for g0 in range(0, n_groups):
-                s = tl.load(
-                    s_ptr + offs_n * n_groups + g0,
-                    mask=mask_n,
-                    other=0.0,
-                    eviction_policy="evict_first",
-                ).to(tl.float32)
+                if WEIGHT_EVICT_LAST:
+                    s = tl.load(
+                        s_ptr + offs_n * n_groups + g0,
+                        mask=mask_n,
+                        other=0.0,
+                        eviction_policy="evict_last",
+                    ).to(tl.float32)
+                else:
+                    s = tl.load(
+                        s_ptr + offs_n * n_groups + g0,
+                        mask=mask_n,
+                        other=0.0,
+                        eviction_policy="evict_first",
+                    ).to(tl.float32)
                 offs_k = g0 * G + tl.arange(0, BLOCK_K)
                 mask_k = offs_k < K
                 xv = tl.load(x_ptr + offs_k, mask=mask_k, other=0.0, eviction_policy="evict_last").to(tl.float32)
-                w = tl.load(
-                    w_ptr + offs_n[:, None] * K + offs_k[None, :],
-                    mask=mask_n[:, None] & mask_k[None, :],
-                    other=0,
-                    eviction_policy="evict_first",
-                ).to(tl.float32)
+                if WEIGHT_EVICT_LAST:
+                    w = tl.load(
+                        w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                        mask=mask_n[:, None] & mask_k[None, :],
+                        other=0,
+                        eviction_policy="evict_last",
+                    ).to(tl.float32)
+                else:
+                    w = tl.load(
+                        w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                        mask=mask_n[:, None] & mask_k[None, :],
+                        other=0,
+                        eviction_policy="evict_first",
+                    ).to(tl.float32)
                 acc += tl.sum(w * xv[None, :], axis=1) * s
         else:
             acc_g = tl.zeros((BLOCK_N, GROUPS_PER_TILE), dtype=tl.float32)
             for g0 in range(0, n_groups, GROUPS_PER_TILE):
                 offs_g = g0 + tl.arange(0, GROUPS_PER_TILE)
                 mask_g = offs_g < n_groups
-                s = tl.load(
-                    s_ptr + offs_n[:, None] * n_groups + offs_g[None, :],
-                    mask=mask_n[:, None] & mask_g[None, :],
-                    other=0.0,
-                    eviction_policy="evict_first",
-                ).to(tl.float32)
+                if WEIGHT_EVICT_LAST:
+                    s = tl.load(
+                        s_ptr + offs_n[:, None] * n_groups + offs_g[None, :],
+                        mask=mask_n[:, None] & mask_g[None, :],
+                        other=0.0,
+                        eviction_policy="evict_last",
+                    ).to(tl.float32)
+                else:
+                    s = tl.load(
+                        s_ptr + offs_n[:, None] * n_groups + offs_g[None, :],
+                        mask=mask_n[:, None] & mask_g[None, :],
+                        other=0.0,
+                        eviction_policy="evict_first",
+                    ).to(tl.float32)
                 offs_k = g0 * G + tl.arange(0, BLOCK_K)
                 mask_k = offs_k < K
                 xv = tl.load(x_ptr + offs_k, mask=mask_k, other=0.0, eviction_policy="evict_last").to(tl.float32)
-                w = tl.load(
-                    w_ptr + offs_n[:, None] * K + offs_k[None, :],
-                    mask=mask_n[:, None] & mask_k[None, :],
-                    other=0,
-                    eviction_policy="evict_first",
-                ).to(tl.float32)
+                if WEIGHT_EVICT_LAST:
+                    w = tl.load(
+                        w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                        mask=mask_n[:, None] & mask_k[None, :],
+                        other=0,
+                        eviction_policy="evict_last",
+                    ).to(tl.float32)
+                else:
+                    w = tl.load(
+                        w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                        mask=mask_n[:, None] & mask_k[None, :],
+                        other=0,
+                        eviction_policy="evict_first",
+                    ).to(tl.float32)
                 prod = tl.reshape(w * xv[None, :], (BLOCK_N, GROUPS_PER_TILE, G))
                 acc_g += tl.sum(prod, axis=2) * s
             acc = tl.sum(acc_g, axis=1)
@@ -283,6 +316,7 @@ if HAS_TRITON:
         HAS_BIAS: tl.constexpr,
         BLOCK_N: tl.constexpr,
         BLOCK_K: tl.constexpr,
+        WEIGHT_EVICT_LAST: tl.constexpr = False,
     ):
         pid_n = tl.program_id(0)
         offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
@@ -295,19 +329,35 @@ if HAS_TRITON:
             mask_k = offs_k < K
             xv = tl.load(x_ptr + offs_k, mask=mask_k, other=0.0, eviction_policy="evict_last").to(tl.float32)
             mask_nk = mask_n[:, None] & mask_k[None, :]
-            w = tl.load(
-                w_ptr + offs_n[:, None] * K + offs_k[None, :],
-                mask=mask_nk,
-                other=0,
-                eviction_policy="evict_first",
-            ).to(tl.float32)
+            if WEIGHT_EVICT_LAST:
+                w = tl.load(
+                    w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                    mask=mask_nk,
+                    other=0,
+                    eviction_policy="evict_last",
+                ).to(tl.float32)
+            else:
+                w = tl.load(
+                    w_ptr + offs_n[:, None] * K + offs_k[None, :],
+                    mask=mask_nk,
+                    other=0,
+                    eviction_policy="evict_first",
+                ).to(tl.float32)
             g_idx = offs_k // G
-            s = tl.load(
-                s_ptr + offs_n[:, None] * n_groups + g_idx[None, :],
-                mask=mask_nk,
-                other=0.0,
-                eviction_policy="evict_first",
-            ).to(tl.float32)
+            if WEIGHT_EVICT_LAST:
+                s = tl.load(
+                    s_ptr + offs_n[:, None] * n_groups + g_idx[None, :],
+                    mask=mask_nk,
+                    other=0.0,
+                    eviction_policy="evict_last",
+                ).to(tl.float32)
+            else:
+                s = tl.load(
+                    s_ptr + offs_n[:, None] * n_groups + g_idx[None, :],
+                    mask=mask_nk,
+                    other=0.0,
+                    eviction_policy="evict_first",
+                ).to(tl.float32)
             acc += tl.sum(w * xv[None, :] * s, axis=1)
 
         if HAS_BIAS:
@@ -562,6 +612,7 @@ def int8_group_linear(
     group_size: int,
     *,
     use_triton: bool = True,
+    keep_weights_in_l2: bool = False,
 ) -> torch.Tensor:
     in_features = x.shape[-1]
     if (
@@ -604,6 +655,7 @@ def int8_group_linear(
                     HAS_BIAS=has_bias,
                     BLOCK_N=block_n,
                     BLOCK_K=block_k,
+                    WEIGHT_EVICT_LAST=keep_weights_in_l2,
                     num_warps=4,
                 )
             else:
@@ -619,6 +671,7 @@ def int8_group_linear(
                     HAS_BIAS=has_bias,
                     BLOCK_N=block_n,
                     BLOCK_K=block_k,
+                    WEIGHT_EVICT_LAST=keep_weights_in_l2,
                     num_warps=4,
                 )
         return out
