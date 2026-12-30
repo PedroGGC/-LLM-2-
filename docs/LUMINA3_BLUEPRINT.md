@@ -1,8 +1,9 @@
 # Blueprint Operacional — `Lumina 3` (`6B–12B`, Multimodal + Eficiência Extrema)
 
-> **Status:** **PRÉ-EXECUÇÃO (Regras Invariantes Travadas em 13/12/2026)**
-> Este guia fixa **as regras de engenharia, protocolo de benchmarks, ringue físico e portões *go/no-go*** que **não mudam** com o lançamento de novos modelos. A escolha definitiva de **Doador, Teacher, Datasets e Lista Final de Benchmarks** fica aberta até a revisão de **início de janeiro/2027** (janela para eventual `Qwen 4` `6B–12B`).
-> Pesquisa científica de suporte e 5 hipóteses experimentais: [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](LUMINA3_RESEARCH_DOSSIER_DEC2026.md).
+> **Status:** **PRÉ-EXECUÇÃO — INFRAESTRUTURA FASE 0 CONCLUÍDA & CAMPANHA *PRINCIPIA LUMINA* VALIDADA (`27/12/2026`)**
+> Este guia fixa **as regras de engenharia, protocolo de benchmarks, ringue físico e portões *go/no-go*** que **não mudam** com o lançamento de novos modelos. A escolha definitiva de **Doador, Teacher, Datasets e Lista Final de Benchmarks** fica aberta até a revisão de **jan–mar/2027** (janela para eventual `Qwen 4` `6B–12B`).
+> Pesquisa científica de suporte (atualizada até `27/12/2026`): [`docs/LUMINA3_RESEARCH_DOSSIER_DEC2026.md`](LUMINA3_RESEARCH_DOSSIER_DEC2026.md).
+> Arsenal validado e falsificado em GPU real (`Lab 1`–`Onda 7B`): [`docs/PRINCIPIA_LUMINA_THEORIES.md`](PRINCIPIA_LUMINA_THEORIES.md).
 
 ---
 
@@ -28,16 +29,16 @@
 
 ---
 
-## 2. Checklist de Infraestrutura (Antes da Onda 0)
+## 2. Checklist de Infraestrutura (Antes da Onda 0) — ✅ 4/4 Concluídos (`21/12/2026`)
 
-Quatro pendências herdadas do `Lumina 2` que devem ser corrigidas antes de rodar qualquer GPU do `Lumina 3`:
+As quatro pendências herdadas do `Lumina 2` já foram corrigidas no código (`39a98f1`) e **validadas em GPU real (`2× Tesla T4`)** na Fase 0 (`916e15e`) e no Lab 1B (`43506e2`):
 
-| # | Alvo | Problema registrado no `Lumina 2` | Correção obrigatória antes da Onda 0 |
+| # | Alvo | Problema registrado no `Lumina 2` | Status Atual (`27/12/2026`) |
 |---|---|---|---|
-| **1** | `scripts/lumina2_pro_eval_wave_c.py` *(ou sucessor L3)* | Morreu com `SIGKILL (9)` por OOM de RAM do container Kaggle ao carregar `RealWorldQA` após 4 datasets PIL em memória. | Liberar listas/imagens (`del` + `gc.collect()`) entre benchmarks e fatiar/iterar sob demanda sem materializar todas as imagens PIL juntas. |
-| **2** | `scripts/lumina2_pro_eval_wave_d.py` *(ou sucessor L3)* | `allenai/olmOCR-bench` falhou nos 5 splits por conflito de schema em `load_dataset`; `ExtractBench-short` zerou (`0/2661`) por *exact-match* rígido sem GBNF. | Ler `olmOCR-bench` diretamente via `hf_hub_download` (JSONL/PDF) e avaliar extração estruturada com GBNF / schema oficial do benchmark. |
-| **3** | `scripts/lumina2_pro_eval_wave_b.py` *(ou sucessor L3)* | Anomalia não diagnosticada no `RULER`: `16K/32K/56K = 100%`, mas `4K = 25%`. | Inspecionar amostra a amostra (prompt/stop/truncamento) e corrigir o harness antes de usar `RULER` no Gate Onda 0. |
-| **4** | `scripts/lumina2_gguf_harness.py` + scripts de eval | `MTP A/B` falhou (`--spec-type` inválido no `llama-completion`); provas longas precisaram reduzir `max_tokens` ou `n`. | Validar flag oficial de **`MTP ON vs OFF`** no `llama-server` / `llama-speculative` + adicionar **checkpoint incremental por questão** (`resume`) em todas as Waves. |
+| **1** | `scripts/lumina2_pro_eval_wave_c.py` | Morria com `SIGKILL (9)` por OOM de RAM do container Kaggle ao carregar `RealWorldQA` após 4 datasets PIL. | **✅ Resolvido & Validado:** `gc.collect()` + streaming sem materializar todas as imagens (`RealWorldQA 69,67%` e `MMStar 58,33%` fechados sem OOM). |
+| **2** | `scripts/lumina2_pro_eval_wave_d.py` | `allenai/olmOCR-bench` falhava por schema em `load_dataset`; `ExtractBench-short` zerava (`0/2661`) sem GBNF. | **✅ Resolvido & Validado:** `olmOCR-bench` via `hf_hub_download` (`39,33%`, 5 splits) + `GBNF json_schema` (`ExtractBench 0% → 12,44%`, `typed-decisions 24,7% → 34,5%`). |
+| **3** | `scripts/lumina2_pro_eval_wave_b.py` | Anomalia no `RULER`: `16K/32K/56K = 100%`, mas `4K = 25%`. | **✅ Resolvido & Validado:** causa era `<think>` estourando `max_tokens=64`; com `enable_thinking=False` e `max_tokens=256`, **`RULER 4K/16K/32K/56K = 100%` (`32/32`)**. |
+| **4** | `scripts/lumina2_gguf_harness.py` + evals | `MTP A/B` falhava (`--spec-type` no `llama-completion`); sem `resume` incremental por item. | **✅ Resolvido & Validado:** checkpoint incremental JSONL + **`llama-server --spec-type draft-mtp --spec-draft-n-max 2`** (`+45,7%` vel. / `2,50×` EDP no `Q8_0`; `+13,9%` / `1,38×` EDP no `Q4_K_M`). |
 
 ---
 
@@ -69,11 +70,11 @@ Quatro pendências herdadas do `Lumina 2` que devem ser corrigidas antes de roda
 
 ---
 
-## 4. Slots Abertos — Fechar na Revisão de Janeiro/2027
+## 4. Slots Abertos — Fechar na Revisão de Jan–Mar/2027
 
-Estes 4 itens são intencionalmente deixados em aberto durante a pausa de 2–3 semanas para capturar lançamentos de fim de dezembro/2026:
+Estes 4 itens permanecem intencionalmente abertos até a revisão pós-virada (status conferido ao vivo em **`27/12/2026`**):
 
-- **Doador (`6B–12B`, multimodal, mainline `llama.cpp`):** *TBD Jan/2027* — Preferência: eventual **`Qwen 4` `6B–12B`**; Plano B já validado: **`Qwen/Qwen3.5-9B` oficial** (Apache 2.0).
-- **Teacher (para *Selective-OPD* curto):** *TBD Jan/2027* — Candidato atual #1: **`Qwen/Qwen4-35B-A3B`** (Apache 2.0, multimodal, `3B` ativos).
-- **Lista Final de Datasets (`30/30/20/20`):** *TBD Jan/2027* (auditar novidades de fim de dez/2026 + candidatos já levantados no dossiê).
-- **Lista Final de Benchmarks Oficiais:** *TBD Jan/2027* (revisar quais benchmarks entram no Modo Oficial 1:1 com *sharding* completo e quais ficam no A/B rápido).
+- **Doador (`6B–12B`, multimodal, mainline `llama.cpp`):** *Aguardando janela jan–mar/2027* — Nenhum `Qwen 4 6B–12B` / `Qwen 4 VL` lançado até `27/12/2026`. Preferência: eventual **`Qwen 4` `6B–12B`**; Plano B já validado: **`Qwen/Qwen3.5-9B` oficial** (Apache 2.0).
+- **Teachers (para *Selective-OPD* curto & RLVR):** **#1 Multimodal:** **`Qwen/Qwen4-35B-A3B`** (Apache 2.0, `3B` ativos + `20B` PLE) · **#2 Código/Agentes (novo `23/12`):** **`nvidia/Nemotron-Labs-Cascade-3-30B-A3B`** (`OpenMDW-1.1`, `30B/3B` ativo, `75,7` SWE-Verified).
+- **Lista Final de Datasets & Pacote de Eficiência (`30/30/20/20`):** adicionar à Onda 1 os candidatos de fim de dezembro: **`GSQ-RCO` (`2,5–3,2 bpw`)** em vez de `IQ3_M`, **`ReSink`** (`2612.32186`, *training-free*), **`The 2KB Token`** (`2612.40502`, KV `int4` cross-layer) e **`Concentrated Gradients`** (`2612.32044`, projeção LoRA anti-esquecimento multimodal).
+- **Lista Final de Benchmarks Oficiais:** manter Modo Oficial 1:1 com *sharding* completo + considerar submissão/espelhamento no **`OpenEvals/local-llm-leaderboard`** (`DeepSWE` + `Terminal-Bench 2.1` + `Min. VRAM em 262K`), onde hoje existem **zero** modelos densos `6B–12B` ranqueados.

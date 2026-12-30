@@ -321,7 +321,23 @@ Execução real em `aitherl/onda8-h2-agre-banks-killswitch-t4x2` (`23m03s`, `0` 
 | `dense_12l_fp16` | `0 MiB` | `326,03 MiB` | `74,90` | `13,35` | `494,4` | ref |
 | `agre_12l_banks_fp16` | **`256,0 MiB`** (`134,2M`) | **`326,53 MiB`** (`+0,50 MiB`) | `66,28` | `15,09` | `550,9` | `+1,74 ms` (`+13,01%`) \| `+11,42%` `mJ` |
 
-*Diagnóstico & Fila Modal (`L4`/`A100` `BF16`):* `Bank S` acordou seletivamente (`gate = 0,629 ± 0,479`, zero overfitting em OOD) e até `agre_35m` com metade do backbone venceu o denso `65M`. O overhead de `+1,74 ms` em `65M` eager veio de alocações Python per-token (`torch.tensor` + 4 hashes), trivialmente eliminável em C++/Rust (`< 25 μs`, como validado em `SDM-RAM`). Promovido para validação de **`100M` tokens `BF16`** no Modal.
+*Diagnóstico & Fila Modal (`L4`/`A100` `BF16`):* `Bank S` acordou seletivamente (`gate = 0,629 ± 0,479`, zero overfitting em OOD) e até `agre_35m` com metade do backbone venceu o denso `65M`. O overhead de `+1,74 ms` em `65M` eager veio de alocações Python per-token (`torch.tensor` + 4 hashes), trivialmente eliminável em C++/Rust (`< 25 μs`, como validado em `SDM-RAM`). Promovido para validação de **`100M` tokens `BF16`** no Modal (com `Bank S` residente em VRAM durante o treino e offload *pinned* na inferência `B=1`).
+
+---
+
+## Onda 8 — Kill-Switch Físico H3 (`BPMQ-4/2` Triton Bit-Plane `BP-SSD`, `Kaggle Tesla T4`, `30/12/2026`) — **❌ `KILL` DEFINITIVO**
+
+Execução real em `aitherl/onda8-h3-bpmq-triton-killswitch-t4` (`1m43s`, `0` erros, `triton.testing.do_bench` + `CUDA Graph` NVML em GEMV puro sem Hadamard, `group_size=128`, relatório `scratch/kaggle_out_onda8_h3/onda8_h3_killswitch_report.json`):
+
+- **Sweep de tiles (`4096×4096`, `n_spills = 0` em todos os kernels):** melhor `BPMQ-2b` foi `u8 (BN=16, BK=256)` (`120,9 μs`, `39,2 GB/s`, `n_regs=64`); `u32` ficou muito mais lento (`712–1.665 μs`, `2,8–6,6 GB/s`).
+
+| Geometria (`sm_75`) | `FP16` (`B=1`, cuBLAS) | **`Lumina-Q4` (`B=1`, Triton)** | `BPMQ-2b` (`B=1`, `2,25 bpw`) | `BPMQ-4b` (`B=5` verify) | **Ciclo `BP-SSD` (`K=4, α=0,937`)** |
+|---|---:|---:|---:|---:|---:|
+| **`4096×4096`** | `143,4 μs` (`234 GB/s`) · `9,47 mJ` | **`55,0 μs` (`157 GB/s`) · `5,20 mJ`** 🏆 | `117,7 μs` (`40,1 GB/s`) · `11,10 mJ` | `471,0 μs` (`20,0 GB/s`) · `35,99 mJ` | `268,1 μs/tok` (**`0,278×` vs Q4 \| `+250,6%` mJ** ❌) |
+| **`11008×4096`** | `364,9 μs` (`247 GB/s`) · `31,58 mJ` | **`129,9 μs` (`179 GB/s`) · `14,70 mJ`** 🏆 | `325,8 μs` (`38,9 GB/s`) · `31,13 mJ` | `1.342,3 μs` (`18,9 GB/s`) · `100,66 mJ` | `752,8 μs/tok` (**`0,283×` vs Q4 \| `+247,6%` mJ** ❌) |
+| **`4096×11008`** | `385,0 μs` (`234 GB/s`) · `35,95 mJ` | **`153,6 μs` (`151 GB/s`) · `15,49 mJ`** 🏆 | `355,2 μs` (`35,7 GB/s`) · `34,12 mJ` | `1.611,6 μs` (`15,7 GB/s`) · `115,64 mJ` | `848,9 μs/tok` (**`0,265×` vs Q4 \| `+269,2%` mJ** ❌) |
+
+*Veredito (`KILL` definitivo):* mesmo com `n_spills = 0`, desempacotar planos de 1 bit em Triton genérico satura ALU em `35–40 GB/s` (**`0,456×`** vs `Lumina-Q4`), tornando o ciclo completo `BP-SSD` **`3,6×` mais lento (`0,275×`) e `+255,8%` mais caro em energia** que `Lumina-Q4`. Descartada da fila QAT do Modal; manter `Lumina-Q4` e `GSQ-RCO`.
 
 ---
 
