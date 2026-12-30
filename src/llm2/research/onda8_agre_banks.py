@@ -24,7 +24,7 @@ from llm2.research.principia_lab5 import count_unique_params
 from llm2.research.principia_primitives import RMSNormFP32
 
 
-def hash_causal_ngrams_cpu(
+def hash_causal_ngrams(
     tok_cur: torch.Tensor,
     tok_prev1: torch.Tensor,
     tok_prev2: torch.Tensor,
@@ -32,7 +32,7 @@ def hash_causal_ngrams_cpu(
     num_entries: int,
     num_heads: int = 4,
 ) -> torch.Tensor:
-    """Deterministic causal (1,2,3)-gram hashes on CPU. Returns int64 [..., num_heads]."""
+    """Deterministic causal (1,2,3)-gram hashes on any device (CPU or CUDA). Returns int64 [..., num_heads]."""
     heads = []
     for h in range(num_heads):
         p0, p1, p2 = _HEAD_PRIMES[h]
@@ -45,8 +45,25 @@ def hash_causal_ngrams_cpu(
     return torch.stack(heads, dim=-1)
 
 
+def hash_causal_ngrams_cpu(
+    tok_cur: torch.Tensor,
+    tok_prev1: torch.Tensor,
+    tok_prev2: torch.Tensor,
+    *,
+    num_entries: int,
+    num_heads: int = 4,
+) -> torch.Tensor:
+    """Backwards-compatible alias for causal (1,2,3)-gram hashing."""
+    return hash_causal_ngrams(tok_cur, tok_prev1, tok_prev2, num_entries=num_entries, num_heads=num_heads)
+
+
 class BankSOffloadTable(nn.Module):
-    """Trainable Bank S table living strictly in Host RAM (0 MiB GPU VRAM for table & optimizer)."""
+    """Trainable Bank S table living in Host RAM (default) or resident GPU VRAM for fast Modal training.
+
+    When resident_gpu=True, host_table & host_acc are registered as non-persistent buffers so
+    `.to(device)` places them in VRAM (zero CPU/PCIe training stall) while keeping `state_dict()`
+    and `count_unique_params()` 100% identical to Host-RAM offload mode.
+    """
 
     def __init__(
         self,
@@ -59,6 +76,7 @@ class BankSOffloadTable(nn.Module):
         dropout: float = 0.15,
         gate_bias_init: float = -4.0,
         pin_for_eval: bool = False,
+        resident_gpu: bool = False,
     ) -> None:
         super().__init__()
         self.num_entries = int(num_entries)
@@ -66,12 +84,20 @@ class BankSOffloadTable(nn.Module):
         self.d_model = int(d_model)
         self.d_gate = int(d_gate)
         self.num_heads = int(num_heads)
+        self.resident_gpu = bool(resident_gpu)
 
-        # Stored as plain Python attributes on CPU (NOT registered parameters/buffers -> never moved to GPU!)
-        self.host_table: torch.Tensor = torch.randn(self.num_entries, self.engram_dim, dtype=torch.float32) * 0.02
-        self.host_acc: torch.Tensor = torch.zeros(self.num_entries, self.engram_dim, dtype=torch.float32)
+        init_table = torch.randn(self.num_entries, self.engram_dim, dtype=torch.float32) * 0.02
+        init_acc = torch.zeros(self.num_entries, self.engram_dim, dtype=torch.float32)
+        if self.resident_gpu:
+            # Non-persistent buffers: move with .to(device) for GPU training, but keep state_dict portable to offload mode.
+            self.register_buffer("host_table", init_table, persistent=False)
+            self.register_buffer("host_acc", init_acc, persistent=False)
+        else:
+            # Plain CPU attributes: never moved to GPU VRAM by .to("cuda").
+            self.host_table: torch.Tensor = init_table
+            self.host_acc: torch.Tensor = init_acc
         self._eval_table_fp16: torch.Tensor | None = None
-        if pin_for_eval:
+        if pin_for_eval and not self.resident_gpu:
             self.prepare_eval_table(use_fp16=torch.cuda.is_available())
 
         # Tiny GPU-resident contextual fusion head (~0.19M params for d=512, d_e=128, d_g=64)
@@ -94,27 +120,60 @@ class BankSOffloadTable(nn.Module):
         tbl = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
         return int(tbl.numel() * tbl.element_size())
 
+    def bank_s_state_dict(self) -> dict[str, torch.Tensor]:
+        """Portable CPU checkpoint snapshot of Bank S weights & Adagrad accumulators."""
+        return {
+            "host_table": self.host_table.detach().to(device="cpu", dtype=torch.float32).clone(),
+            "host_acc": self.host_acc.detach().to(device="cpu", dtype=torch.float32).clone(),
+        }
+
+    def load_bank_s_state_dict(self, state: dict[str, torch.Tensor]) -> None:
+        self.host_table.copy_(state["host_table"].to(device=self.host_table.device, dtype=self.host_table.dtype))
+        self.host_acc.copy_(state["host_acc"].to(device=self.host_acc.device, dtype=self.host_acc.dtype))
+        self._eval_table_fp16 = None
+
     def prepare_eval_table(self, *, use_fp16: bool = True) -> None:
-        t = self.host_table.detach().to(dtype=torch.float16 if use_fp16 else torch.float32).contiguous()
+        t = self.host_table.detach().to(device="cpu", dtype=torch.float16 if use_fp16 else torch.float32).contiguous()
         if torch.cuda.is_available():
             t = t.pin_memory()
         self._eval_table_fp16 = t
 
-    def hash_sequence_cpu(self, token_ids: torch.Tensor) -> torch.Tensor:
-        ids = token_ids.detach().to(device="cpu", dtype=torch.int64)
+    def export_to_pinned_host_ram(self, *, use_fp16: bool = True) -> None:
+        """Move a resident_gpu table back to pinned Host RAM for 0-MiB-VRAM batch=1 inference."""
+        tbl_cpu = self.host_table.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        acc_cpu = self.host_acc.detach().to(device="cpu", dtype=torch.float32).contiguous()
+        if "host_table" in self._buffers:
+            del self._buffers["host_table"]
+        if "host_acc" in self._buffers:
+            del self._buffers["host_acc"]
+        self._non_persistent_buffers_set.discard("host_table")
+        self._non_persistent_buffers_set.discard("host_acc")
+        self.resident_gpu = False
+        self.host_table = tbl_cpu
+        self.host_acc = acc_cpu
+        self.clear_pending_grads()
+        self.prepare_eval_table(use_fp16=use_fp16)
+
+    def hash_sequence(self, token_ids: torch.Tensor, *, device: torch.device | str | None = None) -> torch.Tensor:
+        target_dev = self.host_table.device if device is None else torch.device(device)
+        ids = token_ids.detach().to(device=target_dev, dtype=torch.int64)
         prev1 = F.pad(ids[:, :-1], (1, 0), value=0)
         prev2 = F.pad(ids[:, :-2], (2, 0), value=0)
-        return hash_causal_ngrams_cpu(ids, prev1, prev2, num_entries=self.num_entries, num_heads=self.num_heads)
+        return hash_causal_ngrams(ids, prev1, prev2, num_entries=self.num_entries, num_heads=self.num_heads)
+
+    def hash_sequence_cpu(self, token_ids: torch.Tensor) -> torch.Tensor:
+        return self.hash_sequence(token_ids, device="cpu")
 
     def fetch_sequence(self, token_ids: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
-        """Coalesced torch.unique CPU lookup -> GPU [B, T, engram_dim] supporting sparse CPU autograd."""
-        idx_cpu = self.hash_sequence_cpu(token_ids)  # [B, T, H]
-        bsz, seqlen, n_h = idx_cpu.shape
-        uniq_idx, inv = torch.unique(idx_cpu.reshape(-1), return_inverse=True)
-        uniq_cpu = self.host_table.index_select(0, uniq_idx)
+        """Coalesced torch.unique lookup (Host RAM or resident GPU) -> [B, T, engram_dim]."""
+        table_dev = self.host_table.device
+        idx_tbl = self.hash_sequence(token_ids, device=table_dev)  # [B, T, H]
+        bsz, seqlen, n_h = idx_tbl.shape
+        uniq_idx, inv = torch.unique(idx_tbl.reshape(-1), return_inverse=True)
+        uniq_tbl = self.host_table.index_select(0, uniq_idx)
 
-        uniq_gpu = uniq_cpu.to(device=device, dtype=dtype, non_blocking=False)
-        inv_gpu = inv.to(device=device, non_blocking=False)
+        uniq_gpu = uniq_tbl.to(device=device, dtype=dtype, non_blocking=False)
+        inv_gpu = inv if inv.device == device else inv.to(device=device, non_blocking=False)
         if self.training and torch.is_grad_enabled():
             uniq_gpu = uniq_gpu.detach().requires_grad_(True)
             self._last_uniq_idx = uniq_idx
@@ -127,10 +186,12 @@ class BankSOffloadTable(nn.Module):
         return gathered.mean(dim=2)
 
     def capture_microbatch_grad(self) -> None:
-        """Call right after loss.backward() to stage coalesced GPU->CPU grads for the sparse CPU step."""
+        """Call right after loss.backward() to stage coalesced grads onto the table's device (CPU or GPU)."""
         if self._last_uniq_idx is not None and self._last_uniq_gpu is not None and self._last_uniq_gpu.grad is not None:
-            g_cpu = self._last_uniq_gpu.grad.detach().to(device="cpu", dtype=torch.float32)
-            self._pending_grads.append((self._last_uniq_idx, g_cpu))
+            table_dev = self.host_table.device
+            g_tbl = self._last_uniq_gpu.grad.detach().to(device=table_dev, dtype=torch.float32)
+            idx_tbl = self._last_uniq_idx if self._last_uniq_idx.device == table_dev else self._last_uniq_idx.to(table_dev)
+            self._pending_grads.append((idx_tbl, g_tbl))
         self._last_uniq_idx = None
         self._last_uniq_gpu = None
 
@@ -140,9 +201,10 @@ class BankSOffloadTable(nn.Module):
         self._last_uniq_gpu = None
 
     def sparse_adagrad_step(self, *, lr: float = 1.5e-2, weight_decay: float = 0.05, grad_scale: float = 1.0) -> bool:
-        """Apply coalesced Adagrad + decoupled weight decay strictly on touched rows in Host RAM."""
+        """Apply coalesced Adagrad + decoupled weight decay strictly on touched rows (CPU or GPU)."""
         if not self._pending_grads:
             return False
+        table_dev = self.host_table.device
         inv_scale = 1.0 / max(1e-12, float(grad_scale))
         all_idx = torch.cat([pair[0] for pair in self._pending_grads], dim=0)
         all_g = torch.cat([pair[1] for pair in self._pending_grads], dim=0) * inv_scale
@@ -152,14 +214,14 @@ class BankSOffloadTable(nn.Module):
             return False
 
         u_idx, inv = torch.unique(all_idx, return_inverse=True)
-        g_sum = torch.zeros((u_idx.numel(), self.engram_dim), dtype=torch.float32)
+        g_sum = torch.zeros((u_idx.numel(), self.engram_dim), device=table_dev, dtype=torch.float32)
         g_sum.index_add_(0, inv, all_g)
 
-        w_sub = self.host_table.index_select(0, u_idx)
-        acc_sub = self.host_acc.index_select(0, u_idx) + g_sum * g_sum
-        self.host_acc.index_copy_(0, u_idx, acc_sub)
+        w_sub = self.host_table.index_select(0, u_idx).float()
+        acc_sub = self.host_acc.index_select(0, u_idx).float() + g_sum * g_sum
+        self.host_acc.index_copy_(0, u_idx, acc_sub.to(dtype=self.host_acc.dtype))
         w_new = w_sub * (1.0 - lr * weight_decay) - lr * g_sum / (acc_sub.sqrt() + 1e-8)
-        self.host_table.index_copy_(0, u_idx, w_new)
+        self.host_table.index_copy_(0, u_idx, w_new.to(dtype=self.host_table.dtype))
         return True
 
     def prefetch_step_async(
@@ -234,6 +296,7 @@ class AGREBankSLM(nn.Module):
         d_gate: int = 64,
         dropout: float = 0.15,
         max_seq_len: int = 1024,
+        resident_gpu: bool = False,
     ) -> None:
         super().__init__()
         self.dim = dim
@@ -254,6 +317,7 @@ class AGREBankSLM(nn.Module):
             num_heads=4,
             dropout=dropout,
             gate_bias_init=-4.0,
+            resident_gpu=resident_gpu,
         )
         self.final_norm = RMSNormFP32(dim)
         self.lm_head = nn.Linear(dim, vocab_size, bias=False)
@@ -310,5 +374,6 @@ __all__ = [
     "AGREBankSLM",
     "BankSOffloadTable",
     "count_unique_params",
+    "hash_causal_ngrams",
     "hash_causal_ngrams_cpu",
 ]
