@@ -356,6 +356,23 @@ Execução real em `aitherl/lumina-runtime-v1-nsvif-audit-t4x2` (`v2`, `COMPLETE
 - **Vitória de sistema validada em produção:** **`MTP K=2` (`--spec-type draft-mtp --spec-draft-n-max 2`) + `Merkle-KV` (`cache_prompt=True` com feedback no fim do prompt)** funcionou nativamente em **texto E visão (`--mmproj`)**, baixando a potência média da `2× T4` de `124–129 W → 106–110 W`, atingindo `22,9%–45,1%` de reuso real de KV (`timings.cache_n`) e cortando `−31,0%` da energia total e `−21,5%` do tempo no `ExtractBench` multimodal.
 - **4 causas raiz das regressões na v1 (corrigidas na v1.1):** (1) desligar `<think>` (`enable_thinking=False`) em tarefas olímpicas/complexas derrubou `MATH-500` (`−30 pp`) e `IFBench` (`−15 pp`); (2) `NSVIFCompiler` estático de 14 regexes cobriu só `5/40` (`12,5%`) dos itens OOD do `IFBench`; (3) regex frouxo de `Sample Input/Output` no `LiveCodeBench-v6` rejeitou `100%` (`30/30`, `avg_attempts=3,00`, inclusive as `11/30` soluções corretas); (4) alterar o system prompt + retries por nulos no `ExtractBench` gerou `0` recuperações e `−1,31 pp`.
 
+### Re-auditoria Final `Runtime Lumina v1.1` (4 Travas, `31/12/2026`, `v3` `390721613`) — **Fechamento da Rodada `2× T4`**
+
+Execução real em `aitherl/lumina-runtime-v1-nsvif-audit-t4x2` (`v3`, `COMPLETE`, relatório `scratch/kaggle_out_runtime_v1_1/lumina_runtime_v1_audit_report.json`), mesmo slice de `130` itens `seed=42` (Braço A bit-exato idêntico à v1: `23/40`, `11/30`, `12/40`, `60/919`):
+
+| Benchmark (Slice `seed=42`) | Braço A (`Puro`, `MTP OFF`) | **`Runtime v1.1`** (`MTP K=2`) | `Δ pp` | `J/resolvido` A → `v1.1` | `Δ J/res` | Tent. (Recup.) | KV Cache Hit (`cache_n`) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **ExtractBench-short** (`20` docs, `919` campos) | `6,53%` (`60/919`) | **`8,71%` (`80/919`)** 🏆 | **`+2,18 pp`** 🏆 | `795,2 → 342,6 J` | **`−56,92%` (`2,32×`)** 🏆 | `1,00` (`0`) | — *(`−35,5%` tempo, `−42,6%` J)* |
+| **MATH-500** (`40` L3–5) | `57,50%` (`23/40`) | **`57,50%` (`23/40`)** ✅ | `0,00 pp` | `8.226 → 7.520 J` | **`−8,59%`** 🏆 | `1,48` (`12`) | **`36,89%`** (`5.278` tok) |
+| **IFBench** (`40` strict / loose) | `30,00%` *(32,5%)* | `27,50%` *(32,5% loose)* | `−2,50 pp` | `24.867 → 23.746 J` | **`−4,51%`** 🏆 | `1,45` (`13`) | **`23,40%`** (`3.765` tok) |
+| **LiveCodeBench-v6** (`30`) | **`36,67%`** (`11/30`) | `30,00%` (`9/30`) | `−6,67 pp` ❌ | `19.887 → 25.862 J` | `+30,05%` ❌ | `1,63` (`1`) | **`17,14%`** (`5.410` tok) |
+| **Média dos 4 Gaps** | — | **`−1,75 pp`** *(+9,83 pp vs v1)* | `−1,75 pp` | — | **`−9,99%`** | — | — |
+
+- **Política oficial cravada para inferência `Lumina 2 / 3` (encerrando a rodada `2× T4`):**
+  1. **Padrão incondicional (zero treino, sem alterar prompt base):** **`MTP K=2` + `Merkle-KV` (`cache_prompt=True`) + `GBNF`** — validado em texto e visão (`--mmproj`), entregando **`−35,5%` tempo**, **`−42,6%` energia total** e **`−56,9%` `J/campo` (`2,32×`)** sem regressão no `ExtractBench-short` (`+2,18 pp`, IC 95% sobreposto).
+  2. **Roteamento sob demanda (nunca forçado como wrapper global em queries gerais):** **`Symbolic Offload`** (para aritmética/DP/combinatória computacional), **`Neuro-CDCL + Jevons-TCAM`** (SI/AST/JSON) e **`Amnesic Waves`** (recuperação de *Frame Lock* multi-turno). Na `LiveCodeBench-v6`, o `SYSTEM_CODE_VERIFIED` extra alongou `<think>` causando truncamento em `2048` tokens em `19/30` itens (`0` falsos-rejeites de I/O, `zero_example_fallbacks=30`).
+  3. **Próximo marco (`Modal L4/A100 BF16`, `scripts/modal_onda8_100m_bf16.py`):** encerrada a rodada `2× T4`; ordem de execução na virada do mês (`01/01/2027`): (1) `--arm l2_probe --gpu L4` (`<3 min`), (2) `--arm fusion_h1h4h2 --gpu A100` (`100M` tok, prioridade máxima), (3) ablações individuais (`h4_top3`, `h2_agre`, `h1_sandwich`) conforme saldo de créditos.
+
 ---
 
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).
