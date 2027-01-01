@@ -1,6 +1,6 @@
 # Stack Tecnológico Consolidado da Família Lumina
 
-> **Atualizado em 13/12/2026** com o fechamento oficial do **`Lumina-2-9B v2.0`** (Onda 3b `OPD + Darwin-RSI`, publicação HF BF16 + GGUF/`imatrix`, Ringue Físico NVML `2× Tesla T4`, bateria completa de **4 Waves / 26 benchmarks**) e o plano concreto de P&D do **`Lumina 3` (`6B–12B`)**. Ver evidências brutas e limitações completas em [`../VALIDATION.md`](../VALIDATION.md).
+> **Atualizado em 01/01/2027** com o fechamento do **`Lumina-2-9B v2.0`** (Fase 0 + `26/26` benchmarks), **`Runtime Lumina v1.1`** (`MTP K=2 + Merkle-KV + GBNF` validado em texto e visão), campanha **`Principia Lumina` (Ondas 1–7B)** e **validação definitiva `100M` tokens `BF16` na `Modal NVIDIA L4` (Onda 8 + Tier 2)**. Ver evidências brutas e limitações completas em [`../VALIDATION.md`](../VALIDATION.md).
 
 ---
 
@@ -33,14 +33,17 @@
 
 ---
 
-## 3. Caixa de Ferramentas Validada em Sondas (Pronta para o `Lumina 3`)
+## 3. Caixa de Ferramentas Validada em GPU Real (Pronta para `Lumina 3` & `Nano Lumina`)
 
-| ID | Tecnologia | Código | Evidência Real |
+| ID | Tecnologia | Código | Evidência Real (`2× T4` / `Modal L4 BF16 100M` tok) |
 |---|---|---|---|
-| **E2 ✅** | **`CKDA` ($\alpha \in [-1,1], \beta \in [0,2]$)** | [`round2_experiments.py`](../src/llm2/architectures/round2_experiments.py) | Paridade `len=64` e extrapolação `2×` (`len=128`) saltaram **`52,6% → 100,0%`**, `mod-4` **`27,6% → 52,5%`**, mesmo tempo (`3,7s`) e $O(1)$ *(usar parametrização contínua estável, nunca STE simples)* |
-| **E7 ✅** | **`ReLU²` nativo + `Log-Linear Fenwick 3:1` + `2 KV heads` + `Post-SDPA Gate`** | [`round3_experiments.py`](../src/llm2/architectures/round3_experiments.py) | Venceu todos os modelos na Rodada 3 (`val_nll 7,5050` vs `7,6914` baseline denso, `−0,186 nats`) com `4×` menos KV-cache e **`40,3%` de zeros exatos na FFN** |
-| **C4 ✅** | **`EngramTableCPU` (RAM *pinned* pré-alocado, 2/3-gramas)** | [`engram_offload.py`](../src/llm2/architectures/engram_offload.py) | **`2,0 GiB` em RAM = apenas `2,50 MiB` VRAM** na T4; custo `0,443 ms/tok` (`< 1,5%` do decode; gargalo é dispatch Python → desprezível em Rust) |
-| **MM ✅** | **`SigLIP 2` + `MetaQueryBridge` + `LeJEPA SIGReg`** | [`vision_bridge.py`](../src/llm2/multimodal/vision_bridge.py), [`metaquery_head.py`](../src/llm2/multimodal/metaquery_head.py) | Estado $O(1)$ constante entre 1 imagem e GIF 8 frames (`C015`/`C017`); `SIGReg = 0,0192` finito em `CUDA BF16` |
+| **Onda 8 + Tier 2 🏆** | **`Fusion-Marlin-Phi` (`H1+H4+H2+Phi_k`)** + **`GateRQ 2-bit`** + **`2KB-KV dc128`** | [`onda8_fusion.py`](../src/llm2/research/onda8_fusion.py), [`tier2_moonshot_gpu.py`](../src/llm2/research/tier2_moonshot_gpu.py) | **Campeã absoluta em `100M` tok `FineWeb-Edu` (`L4 BF16`):** **`fusion_marlin_phi`** cravou **`FW_PPL 64,47` (`−11,5%`) / `WT_PPL 176,74` (`−18,6%` OOD)** com backbone **`1,96×` menor (`20,84M`)**; **`GateRQ 2-bit`** (`65,56 / 182,00`) corta **`8×` da RAM do `Bank S`**; **`2KB-KV dc128`** (`66,78 / 190,71`, **`68 B/tok`** = `361×` menor KV) vence `MLA interleaved` (`68,30`) e `h4_top3` (`67,06`) |
+| **Onda 8 H4 ✅** | **`WY-Chunked Antikythera Action-Angle CKDA`** (`top_global`, `action_content_so2=True`) | [`onda8_chunked_ckda.py`](../src/llm2/research/onda8_chunked_ckda.py) | **`FW_PPL 67,06` (`−8,0%`) / `WT_PPL 182,87` (`−15,8%` OOD)** em `100M` tok (`L4 BF16`) + **`94,21%`** em `4× OOD Recall` |
+| **Onda 8 H1 ✅** | **`SandwichLoopLM` (`sl_swiglu_kv2`) + L2 SRAM Residency (`l2_probe`)** | [`onda8_sandwich.py`](../src/llm2/research/onda8_sandwich.py) | **L4 `48 MiB` L2 (`d=1536` INT8 vs INT8):** **`1,527×` vel.**, **`−47,52%` energia NVML**, **`2,92×` EDP** (`Penhasco L2 1,307×`). Em `100M` tok: `75,17 FW_PPL` (`+3,2%`) com backbone **`3,00×` menor (`13,64M`)** |
+| **Tier 2 E7 ✅** | **`E7` (`ReLU²` + Fenwick + `GQA2` + Post-SDPA Gate)** | [`tier2_moonshot_gpu.py`](../src/llm2/research/tier2_moonshot_gpu.py) | **Validado em `100M` tok `BF16` sem `Bank S`:** **`FW_PPL 68,36` (`−6,2%`) / `WT_PPL 194,54` (`−10,4%` OOD)** com **`4×` menos KV** e `37,74M` params |
+| **Runtime v1.1 🏆** | **`MTP K=2` + `Merkle-KV` (`cache_prompt=True`) + `GBNF`** | [`lumina_runtime.py`](../src/llm2/research/lumina_runtime.py) | **Padrão incondicional (texto & visão, sem mexer no prompt):** `2,50×` EDP no `Q8_0` (`40,75 tok/s`), `−35,5%` tempo / `−42,6%` energia / `−56,9%` `J/campo` no `ExtractBench-short` sem regressão |
+| **Grupo A ✅** | **`Symbolic Offload` (`T4`), `Kolmogorov-Loop` (`T23`), `Neuro-CDCL+Jevons` (`T26+T52`), `Amnesic Waves` (`T44`), `SDM-RAM` (`T14`)** | [`lumina_runtime.py`](../src/llm2/research/lumina_runtime.py), [`principia_lab3b.py`](../src/llm2/research/principia_lab3b.py) | Roteamento sob demanda: `Symbolic Offload` `+86,7 pp` / `36×` menos `J/res` em STEM duro; `Jevons` `100%` (`0,008%` CPU); `Amnesic` `+40 pp`; `SDM-RAM` `100%` em `10K` fatos (`0 MiB` VRAM, `23,5 μs/tok`) |
+| **E2 / C4 / MM / DASCA ✅** | **`CKDA`, `EngramTableCPU`, `SigLIP 2 + MetaQuery + SIGReg`, `DASCA`** | [`round2_experiments.py`](../src/llm2/architectures/round2_experiments.py), [`engram_offload.py`](../src/llm2/architectures/engram_offload.py), [`vision_bridge.py`](../src/llm2/multimodal/vision_bridge.py) | `CKDA` `100%` Paridade `2×` OOD; `Engram` `2 GiB RAM = 2,5 MiB VRAM`; `MetaQuery` estado $O(1)$; `DASCA` `72,08 FW` (`−1,1%`) em `100M` BPE (`+4,94` OOD) |
 
 ---
 
@@ -93,3 +96,4 @@ Antes de iniciar o treino principal do **`Lumina 3`**, manter disciplina de **es
 | **`E5` — `mHC-lite` (4 streams) + `CanonConv1D`** | Rodada 3: `val_nll 8,1796` (`+0,49` pior que baseline `7,6914`) e `1,49×` mais lento (`121,9s` vs `81,7s`). *(Mantido apenas o `Post-SDPA Gate` leve).* |
 | **`Turbo4` KV sem correção `QJL`** | Economizou `560 MiB` em `64K`, mas derrubou `RULER 4K/8K` (`66,7% / 33,3%`). Reabrir apenas com kernel fundido `QJL 1-bit`. |
 | **`ParetoQ` 2-bit / `MPO-FFN` pós-hoc / `ReLU²` zero-shot FP16 / `HALO` KV-sharing / `Titans` FP16** | Ondas 2–3 na T4: colapso em PTQ puro, overflow FP16 ou `34×` lentidão. (`ReLU²` só funciona em treino nativo — validado em `E7`!). |
+| **Campanha `Principia` + Onda 8 + Tier 2 (`Haar-FFN`, `Morpho-Cheby K=2`, `MonarchLinear`, `H3 BPMQ`, `<think>` Quenching, `SU2-Chunk 4×4` global)** | `Haar-FFN` perdeu `+9,9% FW_PPL` em `100M` tok; `Morpho-Cheby K=2` (`80,75 / 240,39`) e `MonarchLinear` (`81,19 / 266,19`) perderam feio em `100M` BPE para `h1_sandwich` (`13,64M` = `75,17 / 221,80`); `H3 BPMQ` Triton ficou `0,275×` vs `Lumina-Q4` (`+255,8%` mJ); `<think>` Quenching perdeu `−35 pp` em `MATH-500`; `SU2-Chunk 4×4` ficou `5,3×` mais lento e `+81,95 PPL` pior que `h4_top3` em `10M` tok na `L4`. Lista completa em [`PRINCIPIA_LUMINA_THEORIES.md`](PRINCIPIA_LUMINA_THEORIES.md) e [`../VALIDATION.md`](../VALIDATION.md). |

@@ -375,4 +375,54 @@ Execução real em `aitherl/lumina-runtime-v1-nsvif-audit-t4x2` (`v3`, `COMPLETE
 
 ---
 
+## Onda 8 & Tier 2 — Validação Definitiva `100M` Tokens `BF16` (`Modal NVIDIA L4`, `01/01/2027`)
+
+Execução real em **`Modal NVIDIA L4`** (`sm_89`, `24 GiB` VRAM, `48 MiB` L2, `BF16` + `TF32`, `102.000.000` tokens `FineWeb-Edu` + `WikiText-103` pré-tokenizados em `85,3s` em container CPU-only sem GPU; relatórios em `scratch/modal_out_onda8/`).
+
+### 1. Fase A da H1 Fechada na `L4` (`l2_probe`, `48 MiB` L2, `INT8 vs INT8`, `CUDA Graph` + `NVML`) — **✅ `PASS` Físico**
+
+| Geometria (`L4`, `48 MiB` L2) | Caso | `Core` / `Backbone` | Decode (`tok/s`) | `W` | `mJ/tok` | `EDP` | Ganho vs `Dense 12L` |
+|---|---|---:|---:|---:|---:|---:|---|
+| **`d=1536, h=4096`** | `dense_12l_int8` | `334,2` / `334,2 MiB` | `358,70` | `53,65` | `149,57` | `0,000417` | ref |
+| *(`Core < 48 MiB` L2)* | **`sandwich_1l_int8_kv0`** 🏆 | **`27,85`** / `83,6 MiB` | **`547,91`** | **`43,01`** | **`78,50`** | **`0,000143`** | **`1,527×` \| `−47,52%` mJ \| `2,92×` EDP** |
+| | **`sandwich_1l_int8_kv2`** 🏆 | **`27,85`** / `83,6 MiB` | **`513,89`** | `45,47` | **`88,48`** | **`0,000172`** | **`1,433×` \| `−40,84%` mJ \| `2,42×` EDP** |
+| *(Controle neg. FP16)* | `dense → sandwich_fp16_kv0` | `54,01 > 48 MiB` L2 | `250,89 → 292,92` | `63,8 → 60,9` | `254,4 → 207,9` | — | `1,168×` → **Penhasco L2 puro: `1,307×`** |
+| **`d=2048, h=5504`** | `dense_12l_int8` | `597,2` / `597,2 MiB` | `244,08` | `64,39` | `263,81` | `0,001081` | ref |
+| *(Borda `48 MiB` L2)* | **`sandwich_1l_int8_kv0`** 🏆 | **`49,77`** / `149,4 MiB` | **`388,08`** | **`59,63`** | **`153,65`** | **`0,000396`** | **`1,590×` \| `−41,76%` mJ \| `2,73×` EDP** |
+| | `sandwich_1l_int8_kv2` | `49,77` / `149,4 MiB` | `312,02` | `62,36` | `199,86` | `0,000641` | `1,278×` \| `−24,24%` mJ \| `1,69×` EDP |
+| *(Controle neg. FP16)* | `dense → sandwich_fp16_kv0` | `96,51 > 48 MiB` L2 | `159,60 → 181,40` | `68,3 → 68,0` | `428,2 → 374,6` | — | `1,137×` → **Penhasco L2 puro: `1,398×`** |
+
+### 2. Duelo Definitivo `100M` Tokens Únicos `FineWeb-Edu` (`BF16`, `6.100` passos, `99,94M` tok — Onda 8 + Tier 2 Completo)
+
+> **Fechamento Modal (`01/01/2027`):** **13 braços completos de `99,94M` tokens + `l2_probe` + `moonshot_l4_probes` + `su2_chunk_top3` (kill em 1h)** executados em **`NVIDIA L4` (`BF16` + `TF32`, NVML)**, com **`0` containers ativos** ao final e custo total de **`\$18,26` de créditos (`\$11,74` preservados para `Lumina 3`, `Billed Cost: \$0,00`)**.
+
+| # | Braço (`L4 BF16`, `dim=512, L_eff=12, V=50.257`) | Backbone Único | `Bank S` (RAM) | `KV` Global | **`FW_PPL` (↓)** | **`WT_PPL` OOD (↓)** | Treino (`tok/s`) | `mJ/tok` | Peak VRAM | Veredito / Gate |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 🏆1 | **`fusion_marlin_phi`** *(Fusion + `Phi_k` + `SwiGLU`)* | **`20,84M`** (`1,96×` menor) | `134,2M` *(RAM OK)* | `6.144 B/tok` (`75%` $O(1)$) | **`64,47`** (**`−11,5%`**) | **`176,74`** (**`−18,6%`**) | `14.518` | `5,281` | `9.328 MiB` | **✅ `PASS`** *(Novo recorde!)* |
+| 2 | **`fusion_h1h4h2`** *(1L+2L×4 CKDA + Bank S + 3L RoPE)* | **`20,71M`** (`1,98×` menor) | `134,2M` *(RAM OK)* | `6.144 B/tok` (`75%` $O(1)$) | **`64,92`** (**`−10,9%`**) | **`177,75`** (**`−18,1%`**) | `15.777` | `4,465` | `9.307 MiB` | **✅ `PASS`** (`≤69,0`) |
+| 3 | **`fusion_gaterq_2bit`** *(Fusion + `Bank S` **2-bit**, `8×` menos RAM)* | **`20,71M`** (`1,98×` menor) | `134,2M` **2-bit** | `6.144 B/tok` (`75%` $O(1)$) | **`65,56`** (**`−10,0%`**) | **`182,00`** (**`−16,2%`**) | `14.804` | `4,863` | `9.308 MiB` | **✅ `PASS`** (`≤66,5`) |
+| 4 | **`fusion_2kb_kv_dc128`** *(Fusion + Shared `int4 2KB-KV`, `d_c=128`)* | **`19,60M`** (`2,09×` menor) | `134,2M` *(RAM OK)* | **`68 B/tok`** (**`361×` menor!**) | **`66,78`** (**`−8,3%`**) | **`190,71`** (**`−12,2%`**) | `13.705` | `4,942` | `9.278 MiB` | ⚠️ `+0,28` vs `66,5`; vence MLA & `h4_top3`! |
+| 5 | **`h4_top3`** *(9L CKDA `action_content_so2` + 3L RoPE)* | `41,28M` | `0` | `6.144 B/tok` (`75%` $O(1)$) | **`67,06`** (**`−8,0%`**) | **`182,87`** (**`−15,8%`**) | `16.229` | `4,358` | `8.527 MiB` | **✅ `PASS`** (`≤72,5`) |
+| 6 | **`mla_int4_interleaved`** *(3:1 CKDA + 3× MLA `int4` indep.)* | `40,30M` | `0` | **`204 B/tok`** (`120×` menor) | **`68,30`** (`−6,3%`) | **`198,12`** (`−8,8%`) | `15.120` | `4,740` | `8.508 MiB` | **✅ `PASS`** (`≤68,5`) |
+| 7 | **`e7_relu2_gqa2`** *(`ReLU²` + Fenwick + `GQA2` + Post-SDPA Gate)* | **`37,74M`** (`−7,7%`) | `0` | `6.144 B/tok` (`4×` menor) | **`68,36`** (`−6,2%`) | **`194,54`** (`−10,4%`) | `14.113` | `4,959` | `8.192 MiB` | **✅ `PASS`** *(Sem `Bank S`!)* |
+| 8 | **`fusion_2kb_kv`** *(Fusion + Shared `int4 2KB-KV`, `d_c=64`)* | **`19,37M`** (`2,11×` menor) | `134,2M` *(RAM OK)* | **`36 B/tok`** (**`682×` menor!**) | **`69,23`** (`−5,0%`) | **`209,44`** (`−3,6%`) | `14.093` | `4,966` | `9.275 MiB` | ⚠️ Vence denso (`d_c=128` recomendado) |
+| 9 | **`h2_agre`** *(12L RoPE + `Bank S` VRAM→RAM)* | `41,04M` | `134,2M` *(RAM OK)* | `24.576 B/tok` | **`69,67`** (`−4,4%`) | **`197,78`** (`−8,9%`) | `31.124` | `2,251` | `6.455 MiB` | ⚠️ OOD PASS (`>66,0` FW) |
+| 10 | **`dasca_swiglu`** *(`DASCA` + `RMSNorm`, iso-param)* | `40,93M` | `0` | `24.576 B/tok` | **`72,08`** (`−1,1%`) | `222,09` (`+2,3%`) | `26.938` | `2,600` | `5.945 MiB` | **✅ `PASS`** *(ganho leve FW, +4,9 OOD)* |
+| — | `baseline_dense_bpe` *(ref Onda 7B, `RoPE+SwiGLU`)* | `40,91M` | `0` | `24.576 B/tok` | `72,86` | `217,15` | `15.799` *(T4)* | `4,13` | `5.379 MiB` | Baseline |
+| 11 | **`h1_sandwich`** *(4L únicas looped `kv2`, `SwiGLU` puro)* | **`13,64M`** (**`3,00×` menor**) | `0` | `16.384 B/tok` | **`75,17`** (`+3,2%`) | `221,80` (`+2,1%`) | **`33.240`** | **`2,123`** | **`4.924 MiB`** | **✅ `PASS`** (`≤76,5`) |
+| 12 | `morpho_cheby_k2_swiglu` *(Polinômio Chebyshev `K=2` + SwiGLU)* | `17,36M` (`2,36×` menor) | `0` | `24.576 B/tok` | `80,75` (`+10,8%`) ❌ | `240,39` (`+10,7%`) ❌ | `25.560` | `2,756` | `5.773 MiB` | **❌ `KILL`** *(perdeu p/ `h1_sandwich` 13,6M)* |
+| 13 | `monarch_swiglu` *(`MonarchLinear` + SwiGLU)* | `20,46M` (`2,00×` menor) | `0` | `24.576 B/tok` | `81,19` (`+11,4%`) ❌ | `266,19` (`+22,6%`) ❌ | `29.728` | `2,352` | `5.224 MiB` | **❌ `KILL`** *(perdeu p/ `h1_sandwich` & `Fusion`)* |
+| 14 | `su2_chunk_top3` *(Moonshot `H-P2` `SO(4)` 4×4 eager)* | `41,5M` | `0` | `6.144 B/tok` | `374,97` *@ `10M`* ❌ | `1.674,16` *@ `10M`* ❌ | `3.058` (`5,3×` lento) | — | — | **❌ `KILL` em 1h** |
+
+- **Probes Moonshot `L4` (`moonshot_l4_probes`, `1m32s`, `scratch/modal_out_onda8/tier2_moonshot_l4_probes_report.json`):**
+  - **`H2-9 Dendritic-Cone-Kaczmarz` (`10` habilidades sequenciais na `L4`, `0` `.backward()`):** **`0,0 pp` de queda de retenção** (`per_skill_immediate == final` bit-a-bit em todas as 10 tarefas; média `82,83%`, cosseno `0,9675`), porém despacho PyTorch eager levou `897,3 μs/tok` (exige kernel fundido/`CUDA Graph` para `< 50 μs/tok`).
+  - **`H-P5 Hadamard-Syndrome` (`N=128, M=1024`, `0,0 MiB` VRAM extra):** `360,5 μs/tok` em eager Python com sync GPU→CPU (exige WHT em warp + C++ assíncrono).
+- **Descobertas definitivas da campanha `Modal L4` (`01/01/2027`):**
+  1. **Novo campeão absoluto (`fusion_marlin_phi`):** `FW_PPL 64,47` (`−11,5%`) e `WT_PPL 176,74` (`−18,6%` OOD) com backbone **`1,96×` menor (`20,84M`)**, `75%` $O(1)$ e `Bank S` em RAM *pinned* (`0 MiB` VRAM no decode).
+  2. **Upgrades compatíveis validados:** **`GateRQ 2-bit`** (`65,56 / 182,00`) corta **`8×` da RAM do `Bank S`** perdendo só `+0,64 FW_PPL`; **`2KB-KV dc128`** (`66,78 / 190,71`, **`68 B/tok`** = `361×` menos KV) **venceu tanto `mla_int4_interleaved` (`68,30 / 198,12`, `204 B/tok`, `40,30M`) quanto `h4_top3` (`67,06`)** com metade do backbone!
+  3. **`E7` (`e7_relu2_gqa2`) validado em `100M` BPE:** **`68,36 FW` / `194,54 WT`** (`−6,2%` / `−10,4%` vs denso) com **`4×` menos KV** e **sem `Bank S`** — excelente bloco de atenção/FFN puro. **`DASCA`** (`72,08 / 222,09`) passou por margem estreita (`−0,78 FW`, `+4,94 OOD`).
+  4. **3 falsificações definitivas em `100M` BPE (Lei dos 100M+ tokens):** **`Morpho-Cheby K=2`** (`80,75 / 240,39`) e **`MonarchLinear`** (`81,19 / 266,19`) perderam feio para `h1_sandwich` (`13,64M` looped `SwiGLU` puro: `75,17 / 221,80`); **`su2_chunk_top3`** (`4×4` bloco-diagonal) ficou `5,3×` mais lento e `+81,95 PPL` pior que `h4_top3` em `10M` tok. Todos descartados da arquitetura de produção.
+
+---
+
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).

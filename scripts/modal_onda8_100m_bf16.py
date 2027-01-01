@@ -76,7 +76,7 @@ ONDA7B_REF_100M = {
     },
 }
 
-VALID_ARMS = ("l2_probe", "h4_top3", "h1_sandwich", "h2_agre", "fusion_h1h4h2")
+VALID_ARMS = ("prep_shards", "l2_probe", "h4_top3", "h1_sandwich", "h2_agre", "fusion_h1h4h2")
 VOL_MOUNT = Path("/vol/onda8_modal")
 
 
@@ -671,110 +671,119 @@ def run_training_arm(
     t_run_start = time.perf_counter()
     m.train()
 
-    for step in range(start_step + 1, max_steps + 1):
-        lr = _sched(step - 1, base_lr, min_lr)
-        b_lr = _sched(step - 1, bank_base_lr, bank_min_lr)
-        for pg in opt.param_groups:
-            pg["lr"] = lr
+    try:
+        for step in range(start_step + 1, max_steps + 1):
+            lr = _sched(step - 1, base_lr, min_lr)
+            b_lr = _sched(step - 1, bank_base_lr, bank_min_lr)
+            for pg in opt.param_groups:
+                pg["lr"] = lr
 
-        opt.zero_grad(set_to_none=True)
-        if has_bank_s:
-            m.bank_s.clear_pending_grads()  # type: ignore[union-attr]
+            opt.zero_grad(set_to_none=True)
+            if has_bank_s:
+                m.bank_s.clear_pending_grads()  # type: ignore[union-attr]
 
-        for _ in range(grad_accum):
-            rows = []
-            for _b in range(micro_bsz):
-                idx = (seq_cursor % n_seq_total) * seq_len
-                seq_cursor += 1
-                rows.append(tr_mm[idx : idx + seq_len + 1].astype(np.int64))
-            batch = torch.from_numpy(np.stack(rows, axis=0)).to(device)
-            with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
-                lg = m(batch[:, :-1])
-                loss = F.cross_entropy(lg.float().reshape(-1, vocab_size), batch[:, 1:].reshape(-1)) / float(grad_accum)
+            for _ in range(grad_accum):
+                rows = []
+                for _b in range(micro_bsz):
+                    idx = (seq_cursor % n_seq_total) * seq_len
+                    seq_cursor += 1
+                    rows.append(tr_mm[idx : idx + seq_len + 1].astype(np.int64))
+                batch = torch.from_numpy(np.stack(rows, axis=0)).to(device)
+                with torch.amp.autocast("cuda", dtype=amp_dtype, enabled=use_amp):
+                    lg = m(batch[:, :-1])
+                    loss = F.cross_entropy(lg.float().reshape(-1, vocab_size), batch[:, 1:].reshape(-1)) / float(grad_accum)
+                if not torch.isfinite(loss):
+                    raise RuntimeError(f"[{arm}] Non-finite loss ({loss.item()}) at step {step}; aborting immediately.")
+                if use_scaler:
+                    scaler.scale(loss).backward()
+                else:
+                    loss.backward()
+                if has_bank_s:
+                    m.bank_s.capture_microbatch_grad()  # type: ignore[union-attr]
+
             if use_scaler:
-                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+                g_scale = float(scaler.get_scale())
+                scaler.step(opt)
+                scaler.update()
             else:
-                loss.backward()
+                torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
+                g_scale = 1.0
+                opt.step()
+
             if has_bank_s:
-                m.bank_s.capture_microbatch_grad()  # type: ignore[union-attr]
+                m.bank_s.sparse_adagrad_step(lr=b_lr, weight_decay=bank_wd, grad_scale=g_scale)  # type: ignore[union-attr]
+            opt.zero_grad(set_to_none=True)
 
-        if use_scaler:
-            scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
-            g_scale = float(scaler.get_scale())
-            scaler.step(opt)
-            scaler.update()
-        else:
-            torch.nn.utils.clip_grad_norm_(m.parameters(), 1.0)
-            g_scale = 1.0
-            opt.step()
-
-        if has_bank_s:
-            m.bank_s.sparse_adagrad_step(lr=b_lr, weight_decay=bank_wd, grad_scale=g_scale)  # type: ignore[union-attr]
-        opt.zero_grad(set_to_none=True)
-
-        if (step % eval_every == 0) or (step == max_steps):
-            elapsed_total = elapsed_prev + (time.perf_counter() - t_run_start)
-            fw_l, fw_ppl, ev_tps = _eval_array(va_fw, max_chunks=4 if smoke else 64)
-            wt_l, wt_ppl, _ = _eval_array(va_wt, max_chunks=4 if smoke else 64)
-            toks_seen = step * tok_per_step
-            pt: dict[str, Any] = {
-                "step": step,
-                "tokens_seen_m": round(toks_seen / 1e6, 2),
-                "elapsed_sec": round(elapsed_total, 1),
-                "train_tok_s": round(toks_seen / max(1e-6, elapsed_total), 1),
-                "val_fw_loss": fw_l,
-                "val_fw_ppl": fw_ppl,
-                "val_wt_loss": wt_l,
-                "val_wt_ppl": wt_ppl,
-                "eval_tok_s": ev_tps,
-            }
-            if has_bank_s:
-                pt["gate_mean"] = round(m.bank_s.last_gate_mean, 4)  # type: ignore[union-attr]
-                pt["gate_std"] = round(m.bank_s.last_gate_std, 4)  # type: ignore[union-attr]
-            curve.append(pt)
-            gate_str = f" | gate={pt['gate_mean']:.3f}" if has_bank_s else ""
-            print(
-                f"[{arm:14s}] step={step:4d}/{max_steps} ({pt['tokens_seen_m']:6.2f}M tok) | "
-                f"FW_PPL={fw_ppl:6.2f} | WT_PPL={wt_ppl:6.2f} | {pt['train_tok_s']:7.1f} tok/s{gate_str}",
-                flush=True,
-            )
-            save_json_atomic(
-                report_path,
-                {
-                    "arm": arm,
-                    "status": "RUNNING",
+            if (step % eval_every == 0) or (step == max_steps):
+                elapsed_total = elapsed_prev + (time.perf_counter() - t_run_start)
+                fw_l, fw_ppl, ev_tps = _eval_array(va_fw, max_chunks=4 if smoke else 64)
+                wt_l, wt_ppl, _ = _eval_array(va_wt, max_chunks=4 if smoke else 64)
+                if not (math.isfinite(fw_l) and math.isfinite(wt_l)):
+                    raise RuntimeError(f"[{arm}] Non-finite val loss (fw={fw_l}, wt={wt_l}) at step {step}; aborting.")
+                toks_seen = step * tok_per_step
+                pt: dict[str, Any] = {
                     "step": step,
-                    "max_steps": max_steps,
-                    "curve": curve,
-                },
-            )
-            if vol_commit is not None:
-                vol_commit()
+                    "tokens_seen_m": round(toks_seen / 1e6, 2),
+                    "elapsed_sec": round(elapsed_total, 1),
+                    "train_tok_s": round(toks_seen / max(1e-6, elapsed_total), 1),
+                    "val_fw_loss": fw_l,
+                    "val_fw_ppl": fw_ppl,
+                    "val_wt_loss": wt_l,
+                    "val_wt_ppl": wt_ppl,
+                    "eval_tok_s": ev_tps,
+                }
+                if has_bank_s:
+                    pt["gate_mean"] = round(m.bank_s.last_gate_mean, 4)  # type: ignore[union-attr]
+                    pt["gate_std"] = round(m.bank_s.last_gate_std, 4)  # type: ignore[union-attr]
+                curve.append(pt)
+                gate_str = f" | gate={pt['gate_mean']:.3f}" if has_bank_s else ""
+                print(
+                    f"[{arm:14s}] step={step:4d}/{max_steps} ({pt['tokens_seen_m']:6.2f}M tok) | "
+                    f"FW_PPL={fw_ppl:6.2f} | WT_PPL={wt_ppl:6.2f} | {pt['train_tok_s']:7.1f} tok/s{gate_str}",
+                    flush=True,
+                )
+                save_json_atomic(
+                    report_path,
+                    {
+                        "arm": arm,
+                        "status": "RUNNING",
+                        "step": step,
+                        "max_steps": max_steps,
+                        "curve": curve,
+                    },
+                )
+                if vol_commit is not None:
+                    vol_commit()
 
-        # Save checkpoint strictly at complete optimizer-step boundaries (AGENTS.md invariant)
-        if ((step % ckpt_every == 0) or (step == max_steps)) and not smoke:
-            ckpt_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_ckpt = ckpt_path.with_suffix(".tmp")
-            payload: dict[str, Any] = {
-                "arm": arm,
-                "step": step,
-                "seq_cursor": seq_cursor,
-                "elapsed_sec": elapsed_prev + (time.perf_counter() - t_run_start),
-                "curve": curve,
-                "model": m.state_dict(),
-                "optimizer": opt.state_dict(),
-                "rng_cpu": torch.get_rng_state(),
-                "rng_cuda": torch.cuda.get_rng_state(device=device) if device.type == "cuda" else None,
-                "rng_np": np.random.get_state(),
-                "rng_py": random.getstate(),
-            }
-            if has_bank_s:
-                payload["bank_s"] = m.bank_s.bank_s_state_dict()  # type: ignore[union-attr]
-            torch.save(payload, tmp_ckpt)
-            tmp_ckpt.replace(ckpt_path)
-            if vol_commit is not None:
-                vol_commit()
+            # Save checkpoint strictly at complete optimizer-step boundaries (AGENTS.md invariant)
+            if ((step % ckpt_every == 0) or (step == max_steps)) and not smoke:
+                ckpt_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_ckpt = ckpt_path.with_suffix(".tmp")
+                payload: dict[str, Any] = {
+                    "arm": arm,
+                    "step": step,
+                    "seq_cursor": seq_cursor,
+                    "elapsed_sec": elapsed_prev + (time.perf_counter() - t_run_start),
+                    "curve": curve,
+                    "model": m.state_dict(),
+                    "optimizer": opt.state_dict(),
+                    "rng_cpu": torch.get_rng_state(),
+                    "rng_cuda": torch.cuda.get_rng_state(device=device) if device.type == "cuda" else None,
+                    "rng_np": np.random.get_state(),
+                    "rng_py": random.getstate(),
+                }
+                if has_bank_s:
+                    payload["bank_s"] = m.bank_s.bank_s_state_dict()  # type: ignore[union-attr]
+                torch.save(payload, tmp_ckpt)
+                tmp_ckpt.replace(ckpt_path)
+                if vol_commit is not None:
+                    vol_commit()
+    except BaseException:
+        if nvml is not None:
+            nvml.stop()
+        raise
 
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -847,12 +856,20 @@ def _run_arm_dispatch(
     force: bool = False,
     vol_commit: Any = None,
 ) -> dict[str, Any]:
-    arms = list(VALID_ARMS) if arm == "all" else [arm]
+    arms = [a for a in VALID_ARMS if a != "prep_shards"] if arm == "all" else [arm]
     out: dict[str, Any] = {}
     for a in arms:
         if a not in VALID_ARMS:
             raise ValueError(f"Unsupported arm '{a}'. Valid: {VALID_ARMS} or 'all'")
-        if a == "l2_probe":
+        if a == "prep_shards":
+            out[a] = prepare_modal_shards(
+                work_root / "shards",
+                target_train_tokens=16_384 if smoke else 102_000_000,
+                val_tokens=1024 if smoke else 131_072,
+                smoke=smoke,
+                vol_commit=vol_commit,
+            )
+        elif a == "l2_probe":
             out[a] = run_l2_probe(
                 smoke=smoke, report_path=work_root / "reports" / "l2_probe_report.json", vol_commit=vol_commit
             )
@@ -877,12 +894,16 @@ try:
         .add_local_dir(str(ROOT / "scripts"), remote_path="/root/repo/scripts")
     )
 
-    @app.function(image=image, gpu="L4", timeout=14_400, volumes={str(VOL_MOUNT): vol})
+    @app.function(image=image, cpu=4.0, memory=16384, timeout=3_600, volumes={str(VOL_MOUNT): vol})
+    def run_prep_shards_cpu() -> dict[str, Any]:
+        return _run_arm_dispatch("prep_shards", work_root=VOL_MOUNT, smoke=False, force=False, vol_commit=vol.commit)
+
+    @app.function(image=image, gpu="L4", timeout=10_800, volumes={str(VOL_MOUNT): vol})
     def run_arm_l4(arm: str = "l2_probe", force: bool = False) -> dict[str, Any]:
         _enable_tf32()
         return _run_arm_dispatch(arm, work_root=VOL_MOUNT, smoke=False, force=force, vol_commit=vol.commit)
 
-    @app.function(image=image, gpu="A100", timeout=14_400, volumes={str(VOL_MOUNT): vol})
+    @app.function(image=image, gpu="A100", timeout=10_800, volumes={str(VOL_MOUNT): vol})
     def run_arm_a100(arm: str = "l2_probe", force: bool = False) -> dict[str, Any]:
         _enable_tf32()
         return _run_arm_dispatch(arm, work_root=VOL_MOUNT, smoke=False, force=force, vol_commit=vol.commit)
@@ -890,12 +911,14 @@ try:
     @app.local_entrypoint()
     def modal_main(arm: str = "l2_probe", gpu: str = "L4", force: bool = False) -> None:
         gpu_u = gpu.upper()
-        if gpu_u == "L4":
+        if arm == "prep_shards" or gpu_u == "CPU":
+            res = run_prep_shards_cpu.remote()
+        elif gpu_u == "L4":
             res = run_arm_l4.remote(arm=arm, force=force)
         elif gpu_u == "A100":
             res = run_arm_a100.remote(arm=arm, force=force)
         else:
-            raise ValueError(f"Unsupported --gpu '{gpu}'. Choose 'L4' or 'A100'.")
+            raise ValueError(f"Unsupported --gpu '{gpu}'. Choose 'CPU', 'L4', or 'A100'.")
         print(json.dumps(res, indent=2, ensure_ascii=False))
 except ImportError:
     modal = None
@@ -914,12 +937,16 @@ def main() -> None:
         with tempfile.TemporaryDirectory(prefix="onda8_modal_smoke_") as tmpdir:
             res = _run_arm_dispatch(args.arm, work_root=Path(tmpdir), smoke=True, force=True)
         summary = {
-            k: (v.get("sweeps", {}).get("d128_smoke", {}).get("summary") if k == "l2_probe" else {
-                "backbone_params": v["backbone_unique_params"],
-                "bank_s_params": v["bank_s_params"],
-                "final_fw_ppl": v["final_fw_ppl"],
-                "exported_host_eval_ok": v["exported_host_eval_ok"],
-            })
+            k: (
+                v if k == "prep_shards" else (
+                    v.get("sweeps", {}).get("d128_smoke", {}).get("summary") if k == "l2_probe" else {
+                        "backbone_params": v["backbone_unique_params"],
+                        "bank_s_params": v["bank_s_params"],
+                        "final_fw_ppl": v["final_fw_ppl"],
+                        "exported_host_eval_ok": v["exported_host_eval_ok"],
+                    }
+                )
+            )
             for k, v in res.items()
         }
         print(f"[SMOKE-CPU] All {len(res)} arm(s) passed! {json.dumps(summary)}", flush=True)
