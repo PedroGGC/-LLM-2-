@@ -45,6 +45,7 @@ from llm2.research.tier2_moonshot_gpu import (  # noqa: E402
     Fusion2KBKVTop3LM,
     FusionGateRQ2BitLM,
     FusionMarlinPhiLM,
+    FusionSuperV1LM,
     MLAInt4InterleavedLM,
     MonarchSwiGLULM,
     MorphoChebyK2SwiGLULM,
@@ -59,6 +60,7 @@ VALID_ARMS = (
     "mla_int4_interleaved",
     "fusion_gaterq_2bit",
     "fusion_marlin_phi",
+    "fusion_super_v1",
     "e7_relu2_gqa2",
     "morpho_cheby_k2_swiglu",
     "monarch_swiglu",
@@ -73,6 +75,12 @@ TIER2_GATES = {
     "mla_int4_interleaved": {"max_fw_ppl": 68.5, "ref_h4_fw_ppl": 67.06, "ref_dense_fw_ppl": 72.86},
     "fusion_gaterq_2bit": {"max_fw_ppl": 66.5, "ref_fusion_fw_ppl": 64.92, "ref_dense_fw_ppl": 72.86},
     "fusion_marlin_phi": {"max_fw_ppl": 64.5, "ref_fusion_fw_ppl": 64.92, "ref_dense_fw_ppl": 72.86},
+    "fusion_super_v1": {
+        "max_fw_ppl": 67.5,
+        "max_wt_ppl": 192.0,
+        "ref_fusion_fw_ppl": 64.92,
+        "ref_dense_fw_ppl": 72.86,
+    },
     "e7_relu2_gqa2": {"max_fw_ppl": 72.5, "ref_dense_fw_ppl": 72.86},
     "morpho_cheby_k2_swiglu": {"max_fw_ppl": 74.0, "ref_dense_fw_ppl": 72.86},
     "monarch_swiglu": {"max_fw_ppl": 74.0, "ref_dense_fw_ppl": 72.86},
@@ -225,6 +233,26 @@ def build_tier2_model(arm: str, *, vocab_size: int, seq_len: int, smoke: bool) -
             coda_layers=2 if smoke else 3,
             action_heads=1 if smoke else 2,
             chunk_size=16 if smoke else 64,
+            num_entries=512 if smoke else (1 << 20),
+            engram_dim=32 if smoke else 128,
+            d_gate=16 if smoke else 64,
+            dropout=0.15,
+            max_seq_len=max(1024, seq_len),
+            resident_gpu=(not smoke),
+            phi_rank=8 if smoke else 32,
+        )
+    if arm == "fusion_super_v1":
+        return FusionSuperV1LM(
+            vocab_size=vocab_size,
+            dim=dim,
+            n_heads=n_heads,
+            hidden_dim=hidden,
+            core_layers=1 if smoke else 2,
+            n_loops=2 if smoke else 4,
+            coda_layers=2 if smoke else 3,
+            action_heads=1 if smoke else 2,
+            chunk_size=16 if smoke else 64,
+            kv_latent_dim=32 if smoke else 128,
             num_entries=512 if smoke else (1 << 20),
             engram_dim=32 if smoke else 128,
             d_gate=16 if smoke else 64,
@@ -506,7 +534,14 @@ def run_tier2_training_arm(
     final_fw = curve[-1]["val_fw_ppl"]
     final_wt = curve[-1]["val_wt_ppl"]
     gate_cfg = TIER2_GATES[arm]
-    gate_pass = final_fw <= gate_cfg["max_fw_ppl"] and (wy_parity_err is None or wy_parity_err < 1e-5)
+    wt_ok = (final_wt <= gate_cfg["max_wt_ppl"]) if "max_wt_ppl" in gate_cfg else True
+    host_ok = (exported_host_eval_ok is True) if has_bank_s else True
+    gate_pass = (
+        final_fw <= gate_cfg["max_fw_ppl"]
+        and wt_ok
+        and host_ok
+        and (wy_parity_err is None or wy_parity_err < 1e-5)
+    )
 
     report = {
         "arm": arm,

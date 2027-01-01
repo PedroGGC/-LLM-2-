@@ -705,6 +705,38 @@ class FusionMarlinPhiLM(FusionH1H4H2LM):
         return self.lm_head(self.final_norm(h))
 
 
+class FusionSuperV1LM(Fusion2KBKVTop3LM):
+    """Super-Fusion v1: Marlin Phi_k (rank=32) + GateRQ 2-bit Bank S (8x RAM) + Shared int4 2KB-KV dc128 (68 B/tok)."""
+
+    def __init__(self, *args, phi_rank: int = 32, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        super().__init__(*args, **kwargs)
+        self.phi_down = nn.ModuleList([nn.Linear(self.dim, phi_rank, bias=False) for _ in range(self.n_loops)])
+        self.phi_up = nn.ModuleList([nn.Linear(phi_rank, self.dim, bias=False) for _ in range(self.n_loops)])
+        for up in self.phi_up:
+            nn.init.zeros_(up.weight)
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        t = input_ids.shape[1]
+        cos = self.rope_cos[:t][None, None, :, :]
+        sin = self.rope_sin[:t][None, None, :, :]
+        x = self.embed(input_ids)
+        e_s = fake_quant_int2_sym_ste(self.bank_s.fetch_sequence(input_ids, device=x.device, dtype=x.dtype))
+        h0 = self.prelude(x)
+        h = h0
+        for r in range(self.n_loops):
+            inp = self.step_norms[r](h + self.alpha_inj[r] * h0)
+            inp = inp + self.phi_up[r](F.silu(self.phi_down[r](inp)))
+            cur = inp
+            for blk in self.core:
+                cur = blk(cur)
+            h = h + self.gamma_step[r] * (cur - inp)
+        h = self.bank_s.fuse_residual(h, e_s, record_gate_stats=True)
+        c_kv = fake_quant_int4_sym_ste(self.kv_down(self.kv_anchor_norm(h)))
+        for blk in self.coda:
+            h = blk(h, c_kv, cos, sin)
+        return self.lm_head(self.final_norm(h))
+
+
 class GQA2PostGateAttention(nn.Module):
     """E7 Global Attention: 2 KV heads (4x less KV-cache) + Post-SDPA sigmoid gate."""
 
