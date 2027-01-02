@@ -338,42 +338,47 @@ def _prepare_shards(shard_dir: Path, *, smoke: bool) -> dict[str, Any]:
         g.integers(0, 256, size=1024, dtype=np.uint16).tofile(vw_path)
         return {"train_path": str(tr_path), "val_fw_path": str(vf_path), "val_wt_path": str(vw_path), "vocab_size": 256}
 
-    if tr_path.exists() and vf_path.exists() and vw_path.exists():
-        return {"train_path": str(tr_path), "val_fw_path": str(vf_path), "val_wt_path": str(vw_path), "vocab_size": 50257}
+    if not (tr_path.exists() and vf_path.exists()):
+        from datasets import load_dataset  # type: ignore
+        from transformers import AutoTokenizer  # type: ignore
 
-    from datasets import load_dataset  # type: ignore
-    from transformers import AutoTokenizer  # type: ignore
+        tok = AutoTokenizer.from_pretrained("gpt2")
+        eos = tok.eos_token_id
+        target_train = 15_500_000
+        target_val = 131_072
 
-    tok = AutoTokenizer.from_pretrained("gpt2")
-    eos = tok.eos_token_id
-    target_train = 15_500_000
-    target_val = 131_072
+        fw_stream = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True)
+        val_fw_ids: list[int] = []
+        tr_chunks: list[np.ndarray] = []
+        n_tr = 0
+        for row in fw_stream:
+            ids = tok.encode(row["text"]) + [eos]
+            if len(val_fw_ids) < target_val:
+                val_fw_ids.extend(ids)
+            else:
+                tr_chunks.append(np.asarray(ids, dtype=np.uint16))
+                n_tr += len(ids)
+                if n_tr >= target_train:
+                    break
+        np.asarray(val_fw_ids[:target_val], dtype=np.uint16).tofile(vf_path)
+        np.concatenate(tr_chunks)[:target_train].tofile(tr_path)
 
-    fw_stream = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True)
-    val_fw_ids: list[int] = []
-    tr_chunks: list[np.ndarray] = []
-    n_tr = 0
-    for row in fw_stream:
-        ids = tok.encode(row["text"]) + [eos]
-        if len(val_fw_ids) < target_val:
-            val_fw_ids.extend(ids)
-        else:
-            tr_chunks.append(np.asarray(ids, dtype=np.uint16))
-            n_tr += len(ids)
-            if n_tr >= target_train:
-                break
-    np.asarray(val_fw_ids[:target_val], dtype=np.uint16).tofile(vf_path)
-    np.concatenate(tr_chunks)[:target_train].tofile(tr_path)
+    if not vw_path.exists():
+        from datasets import load_dataset  # type: ignore
+        from transformers import AutoTokenizer  # type: ignore
 
-    wt = load_dataset("wikitext", "wikitext-103-raw-v1", split="validation")
-    wt_ids: list[int] = []
-    for row in wt:
-        txt = row["text"].strip()
-        if txt:
-            wt_ids.extend(tok.encode(txt) + [eos])
-            if len(wt_ids) >= target_val:
-                break
-    np.asarray(wt_ids[:target_val], dtype=np.uint16).tofile(vw_path)
+        tok = AutoTokenizer.from_pretrained("gpt2")
+        eos = tok.eos_token_id
+        target_val = 131_072
+        wt = load_dataset("Salesforce/wikitext", "wikitext-103-raw-v1", split="validation")
+        wt_ids: list[int] = []
+        for row in wt:
+            txt = row["text"].strip()
+            if txt:
+                wt_ids.extend(tok.encode(txt) + [eos])
+                if len(wt_ids) >= target_val:
+                    break
+        np.asarray(wt_ids[:target_val], dtype=np.uint16).tofile(vw_path)
     return {"train_path": str(tr_path), "val_fw_path": str(vf_path), "val_wt_path": str(vw_path), "vocab_size": 50257}
 
 
@@ -564,6 +569,8 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     device0 = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     p1a = run_part_1a(device=device0, smoke=False)
+    (out_dir / "part_1a.json").write_text(json.dumps(p1a, indent=2), encoding="utf-8")
+    print("[PART 1A COMPLETE]", json.dumps(p1a, indent=2), flush=True)
     shards = _prepare_shards(out_dir / "shards", smoke=False)
 
     n_gpus = torch.cuda.device_count()
