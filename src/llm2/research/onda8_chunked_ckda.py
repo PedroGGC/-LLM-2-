@@ -20,10 +20,112 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+try:
+    import triton
+    import triton.language as tl
+
+    _HAS_TRITON = True
+except ImportError:
+    triton = None  # type: ignore[assignment]
+    tl = None  # type: ignore[assignment]
+    _HAS_TRITON = False
+
 from llm2.architectures.state_kernels import dplr_chunked, dplr_sequential
 from llm2.research.principia_lab3a import antikythera_warp_angles
 from llm2.research.principia_lab5 import RoPEAttention, SwiGLUFFN, count_unique_params
 from llm2.research.principia_primitives import RMSNormFP32, apply_so2_binding
+
+
+if _HAS_TRITON:
+
+    @triton.jit
+    def _ckda_b1_state_step_kernel(
+        state_ptr,
+        q_ptr,
+        k_ptr,
+        v_ptr,
+        alpha_ptr,
+        beta_ptr,
+        out_ptr,
+        stride_sh,
+        stride_sv,
+        stride_sk,
+        stride_vh,
+        D: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+    ):
+        """Fused in-place B=1 Action-Angle CKDA state update + read (1 program per head, FP32 state)."""
+        pid_h = tl.program_id(0)
+        offs_k = tl.arange(0, D)
+        vh_base = pid_h * stride_vh
+        q = tl.load(q_ptr + vh_base + offs_k).to(tl.float32)
+        k = tl.load(k_ptr + vh_base + offs_k).to(tl.float32)
+        alpha = tl.load(alpha_ptr + pid_h).to(tl.float32)
+        beta = tl.load(beta_ptr + pid_h).to(tl.float32)
+
+        sh_base = pid_h * stride_sh
+        for v_start in range(0, D, BLOCK_V):
+            offs_v = v_start + tl.arange(0, BLOCK_V)
+            v_vec = tl.load(v_ptr + vh_base + offs_v).to(tl.float32)
+            s_ptrs = state_ptr + sh_base + offs_v[:, None] * stride_sv + offs_k[None, :] * stride_sk
+            s_tile = tl.load(s_ptrs).to(tl.float32)
+            sk = tl.sum(s_tile * k[None, :], axis=1)
+            delta = beta * (v_vec - sk)
+            s_new = alpha * s_tile + delta[:, None] * k[None, :]
+            tl.store(s_ptrs, s_new)
+            y_tile = tl.sum(s_new * q[None, :], axis=1)
+            tl.store(out_ptr + vh_base + offs_v, y_tile)
+
+
+def ckda_b1_state_step(
+    state: torch.Tensor,
+    q_rot: torch.Tensor,
+    k_rot: torch.Tensor,
+    v: torch.Tensor,
+    alpha: torch.Tensor,
+    beta: torch.Tensor,
+    *,
+    use_triton: bool = True,
+) -> torch.Tensor:
+    """In-place B=1 CKDA state update + read: S <- alpha*S + beta*(v - S@k)k^T; y = S@q.
+
+    Shapes: state [B, H, D, D] FP32 (updated in-place), q_rot/k_rot/v [B, H, D] FP32, alpha/beta [B, H] FP32.
+    Returns y [B, H, D] FP32. Zero dynamic allocation of state copy; CUDA-Graph capturable.
+    """
+    bsz, n_heads, head_dim = q_rot.shape
+    if use_triton and _HAS_TRITON and state.is_cuda and (head_dim & (head_dim - 1)) == 0 and head_dim <= 128:
+        q_c = q_rot.contiguous()
+        k_c = k_rot.contiguous()
+        v_c = v.contiguous()
+        a_c = alpha.contiguous()
+        b_c = beta.contiguous()
+        out = torch.empty_like(v_c)
+        n_progs = bsz * n_heads
+        block_v = 16 if head_dim >= 32 else head_dim
+        _ckda_b1_state_step_kernel[(n_progs,)](
+            state,
+            q_c,
+            k_c,
+            v_c,
+            a_c,
+            b_c,
+            out,
+            state.stride(1),
+            state.stride(2),
+            state.stride(3),
+            head_dim,
+            D=head_dim,
+            BLOCK_V=block_v,
+            num_warps=4,
+        )
+        return out
+
+    # Pure PyTorch in-place fallback (CPU or non-pow2 D), also CUDA-Graph capturable
+    sk = torch.matmul(state, k_rot.unsqueeze(-1)).squeeze(-1)
+    delta = beta.unsqueeze(-1) * (v - sk)
+    state.mul_(alpha.unsqueeze(-1).unsqueeze(-1))
+    state.add_(delta.unsqueeze(-1) * k_rot.unsqueeze(-2))
+    return torch.matmul(state, q_rot.unsqueeze(-1)).squeeze(-1)
 
 
 class ChunkedAntikytheraCKDALayer(nn.Module):
@@ -147,6 +249,49 @@ class ChunkedAntikytheraCKDALayer(nn.Module):
         if return_state:
             return y, new_state
         return y
+
+    def decode_step_fast(
+        self,
+        x: torch.Tensor,
+        state: torch.Tensor,
+        pos_buf: torch.Tensor,
+        *,
+        use_triton: bool = True,
+    ) -> torch.Tensor:
+        """CUDA-Graph-capturable B=1 decode step (in-place FP32 state update, zero Python pos sync).
+
+        x: [B, 1, dim], state: [B, H, D, D] FP32 (mutated in-place), pos_buf: [1] int64/float32 tensor on x.device.
+        """
+        bsz = x.shape[0]
+        q = F.normalize(self.q_proj(x).view(bsz, 1, self.n_heads, self.head_dim).float(), dim=-1)
+        k = F.normalize(self.k_proj(x).view(bsz, 1, self.n_heads, self.head_dim).float(), dim=-1)
+        v = self.v_proj(x).view(bsz, self.n_heads, self.head_dim).float()
+
+        beta = torch.sigmoid(self.beta_proj(x).squeeze(1).float())
+        alpha = torch.sigmoid(self.alpha_proj(x).squeeze(1).float())
+        if self.action_heads > 0:
+            alpha = torch.cat(
+                [torch.ones_like(alpha[:, : self.action_heads]), alpha[:, self.action_heads :]], dim=-1
+            )
+
+        ecc = 0.8 * torch.tanh(self.ecc_raw.float()).unsqueeze(-1)
+        theta_pos = antikythera_warp_angles(pos_buf.float(), ecc, self.inv_freq).expand(bsz, -1, -1, -1)
+        if self.action_heads > 0:
+            if self.action_theta_proj is not None:
+                theta_act = self.action_theta_proj(x).float().view(bsz, 1, self.action_heads, self.head_dim // 2)
+            else:
+                theta_act = torch.zeros(
+                    (bsz, 1, self.action_heads, self.head_dim // 2), device=x.device, dtype=torch.float32
+                )
+            theta = torch.cat([theta_act, theta_pos[:, :, self.action_heads :, :]], dim=2)
+        else:
+            theta = theta_pos
+
+        k_rot = apply_so2_binding(k, theta).squeeze(1)  # [B, H, D]
+        q_rot = apply_so2_binding(q, theta).squeeze(1)  # [B, H, D]
+        out_h = ckda_b1_state_step(state, q_rot, k_rot, v, alpha, beta, use_triton=use_triton)
+        out = out_h.reshape(bsz, 1, self.dim).to(x.dtype)
+        return self.out_proj(self.norm(out))
 
 
 class HybridAntikytheraLM(nn.Module):

@@ -28,6 +28,231 @@ from llm2.research.principia_primitives import DASCAMLP, RMSNormFP32
 # ---------------------------------------------------------------------------
 
 
+def wht_last_dim(x: torch.Tensor) -> torch.Tensor:
+    """Exact orthonormal Walsh-Hadamard Transform along last dim (power of 2, H^T H = I, H = H^T)."""
+    n = x.shape[-1]
+    if n <= 0 or (n & (n - 1)) != 0:
+        raise ValueError(f"wht_last_dim requires power-of-2 last dim, got {n}")
+    h = x
+    step = 1
+    while step < n:
+        h = h.view(*x.shape[:-1], n // (2 * step), 2, step)
+        a = h[..., 0, :]
+        b = h[..., 1, :]
+        h = torch.cat([a + b, a - b], dim=-1)
+        step *= 2
+    return h.view_as(x) / math.sqrt(float(n))
+
+
+def fake_quant_int4_hadamard_g32_ste(x: torch.Tensor, group_size: int = 32, eps: float = 1e-6) -> torch.Tensor:
+    """2KB-KV v2: Orthonormal Hadamard rotation + group-32 symmetric int4 [-7, 7] fake-QAT with STE."""
+    xf = x.float()
+    d = xf.shape[-1]
+    if (d % group_size) != 0:
+        raise ValueError(f"Last dim {d} must be divisible by group_size {group_size}")
+    x_rot = wht_last_dim(xf)
+    g = x_rot.view(*xf.shape[:-1], d // group_size, group_size)
+    scale = g.abs().amax(dim=-1, keepdim=True).clamp_min(eps) / 7.0
+    q = torch.clamp(torch.round(g / scale), -7.0, 7.0)
+    deq_rot = (q * scale).view_as(xf)
+    deq = wht_last_dim(deq_rot)
+    return (xf + (deq - xf).detach()).to(x.dtype)
+
+
+def fake_quant_int8_sym_ste(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
+    """Symmetric per-token int8 [-127, 127] fake-QAT with STE (for decoupled k_RoPE phase vector)."""
+    xf = x.float()
+    scale = xf.abs().amax(dim=-1, keepdim=True).clamp_min(eps) / 127.0
+    q = torch.clamp(torch.round(xf / scale), -127.0, 127.0)
+    deq = q * scale
+    return (xf + (deq - xf).detach()).to(x.dtype)
+
+
+class SharedLatentKVAttentionV2(nn.Module):
+    """2KB-KV v2 Attention: content K,V from Hadamard-128 group-32 int4 c_kv + decoupled shared k_RoPE (int8).
+
+    Total KV cache across ALL top global layers = (d_c/2 + 2*(d_c/32)) + (d_rope + 2) bytes/tok.
+    For d_c=128, d_rope=8: (64 + 8) + (8 + 2) = 82 B/tok (<= 84 B/tok, 300x smaller than dense 24,576 B/tok).
+    """
+
+    def __init__(self, dim: int, n_heads: int, kv_latent_dim: int = 128, rope_dim: int = 8) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_heads = n_heads
+        self.head_dim = dim // n_heads
+        self.kv_latent_dim = int(kv_latent_dim)
+        self.rope_dim = int(rope_dim)
+        self.q_nope_proj = nn.Linear(dim, dim, bias=False)
+        self.q_rope_proj = nn.Linear(dim, n_heads * rope_dim, bias=False)
+        self.k_up = nn.Linear(kv_latent_dim, dim, bias=False)
+        self.v_up = nn.Linear(kv_latent_dim, dim, bias=False)
+        self.o_proj = nn.Linear(dim, dim, bias=False)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        c_kv: torch.Tensor,
+        k_rope: torch.Tensor,
+        cos_r: torch.Tensor,
+        sin_r: torch.Tensor,
+    ) -> torch.Tensor:
+        bsz, seqlen, _ = x.shape
+        q_nope = self.q_nope_proj(x).view(bsz, seqlen, self.n_heads, self.head_dim).transpose(1, 2)
+        q_rope = self.q_rope_proj(x).view(bsz, seqlen, self.n_heads, self.rope_dim).transpose(1, 2)
+        q_rope = apply_rope(q_rope, cos_r, sin_r)
+
+        k_nope = self.k_up(c_kv).view(bsz, seqlen, self.n_heads, self.head_dim).transpose(1, 2)
+        # k_rope is [B, 1, T, rope_dim] already RoPE-rotated and shared across heads (DeepSeek MLA style)
+        k_r = k_rope.expand(bsz, self.n_heads, seqlen, self.rope_dim)
+        v = self.v_up(c_kv).view(bsz, seqlen, self.n_heads, self.head_dim).transpose(1, 2)
+
+        q = torch.cat([q_nope, q_rope], dim=-1)
+        k = torch.cat([k_nope, k_r], dim=-1)
+        out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=True)
+        return self.o_proj(out.transpose(1, 2).contiguous().view(bsz, seqlen, self.dim))
+
+
+class SharedLatentKVBlockV2(nn.Module):
+    def __init__(self, dim: int, n_heads: int, hidden_dim: int, kv_latent_dim: int = 128, rope_dim: int = 8) -> None:
+        super().__init__()
+        self.n1 = RMSNormFP32(dim)
+        self.attn = SharedLatentKVAttentionV2(dim, n_heads, kv_latent_dim=kv_latent_dim, rope_dim=rope_dim)
+        self.n2 = RMSNormFP32(dim)
+        self.ffn = SwiGLUFFN(dim, hidden_dim)
+
+    def forward(
+        self,
+        x: torch.Tensor,
+        c_kv: torch.Tensor,
+        k_rope: torch.Tensor,
+        cos_r: torch.Tensor,
+        sin_r: torch.Tensor,
+    ) -> torch.Tensor:
+        x = x + self.attn(self.n1(x), c_kv, k_rope, cos_r, sin_r)
+        x = x + self.ffn(self.n2(x))
+        return x
+
+
+class FusionSuperV2LM(nn.Module):
+    """Super-Fusion v2: Marlin Phi_k + GateRQ 2-bit Bank S + 2KB-KV v2 (Hadamard-128 + Group-32 + decoupled k_RoPE).
+
+    Global KV footprint = 82 B/tok (d_c=128 int4 g32 [72 B] + d_rope=8 int8 [10 B] <= 84 B/tok).
+    """
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = 50257,
+        dim: int = 512,
+        n_heads: int = 8,
+        hidden_dim: int = 1536,
+        core_layers: int = 2,
+        n_loops: int = 4,
+        coda_layers: int = 3,
+        action_heads: int = 2,
+        chunk_size: int = 64,
+        kv_latent_dim: int = 128,
+        kv_group_size: int = 32,
+        rope_dim: int = 8,
+        phi_rank: int = 32,
+        num_entries: int = 1 << 20,
+        engram_dim: int = 128,
+        d_gate: int = 64,
+        dropout: float = 0.15,
+        max_seq_len: int = 1024,
+        resident_gpu: bool = False,
+    ) -> None:
+        super().__init__()
+        self.dim = dim
+        self.n_heads = n_heads
+        self.head_dim = dim // n_heads
+        self.n_loops = int(n_loops)
+        self.kv_latent_dim = int(kv_latent_dim)
+        self.kv_group_size = int(kv_group_size)
+        self.rope_dim = int(rope_dim)
+        # (d_c/2 int4 + 2*(d_c/g) fp16 scales) + (d_rope int8 + 2 fp16 scale) = 72 + 10 = 82 B/tok
+        self.kv_bytes_per_tok = (kv_latent_dim // 2) + 2 * (kv_latent_dim // kv_group_size) + rope_dim + 2
+
+        self.embed = nn.Embedding(vocab_size, dim)
+        nn.init.normal_(self.embed.weight, 0.0, 0.02)
+
+        self.prelude = ChunkedCKDABlock(
+            dim, n_heads, hidden_dim, action_heads=action_heads, chunk_size=chunk_size, action_content_so2=True
+        )
+        self.core = nn.ModuleList(
+            [
+                ChunkedCKDABlock(
+                    dim, n_heads, hidden_dim, action_heads=action_heads, chunk_size=chunk_size, action_content_so2=True
+                )
+                for _ in range(core_layers)
+            ]
+        )
+        self.step_norms = nn.ModuleList([RMSNormFP32(dim) for _ in range(n_loops)])
+        self.alpha_inj = nn.Parameter(torch.full((n_loops,), 0.1))
+        self.gamma_step = nn.Parameter(torch.ones(n_loops, dim) / math.sqrt(float(n_loops)))
+        self.phi_down = nn.ModuleList([nn.Linear(dim, phi_rank, bias=False) for _ in range(n_loops)])
+        self.phi_up = nn.ModuleList([nn.Linear(phi_rank, dim, bias=False) for _ in range(n_loops)])
+        for up in self.phi_up:
+            nn.init.zeros_(up.weight)
+
+        self.bank_s = BankSOffloadTable(
+            num_entries=num_entries,
+            engram_dim=engram_dim,
+            d_model=dim,
+            d_gate=d_gate,
+            num_heads=4,
+            dropout=dropout,
+            gate_bias_init=-4.0,
+            resident_gpu=resident_gpu,
+        )
+
+        self.kv_anchor_norm = RMSNormFP32(dim)
+        self.kv_down = nn.Linear(dim, kv_latent_dim, bias=False)
+        self.k_rope_down = nn.Linear(dim, rope_dim, bias=False)
+        self.coda = nn.ModuleList(
+            [
+                SharedLatentKVBlockV2(dim, n_heads, hidden_dim, kv_latent_dim=kv_latent_dim, rope_dim=rope_dim)
+                for _ in range(coda_layers)
+            ]
+        )
+
+        self.final_norm = RMSNormFP32(dim)
+        self.lm_head = nn.Linear(dim, vocab_size, bias=False)
+        self.lm_head.weight = self.embed.weight
+
+        cos_r, sin_r = build_rope_tables(max_seq_len, rope_dim)
+        self.register_buffer("rope_cos_r", cos_r, persistent=False)
+        self.register_buffer("rope_sin_r", sin_r, persistent=False)
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        t = input_ids.shape[1]
+        cos_r = self.rope_cos_r[:t][None, None, :, :]
+        sin_r = self.rope_sin_r[:t][None, None, :, :]
+
+        x = self.embed(input_ids)
+        e_s = fake_quant_int2_sym_ste(self.bank_s.fetch_sequence(input_ids, device=x.device, dtype=x.dtype))
+
+        h0 = self.prelude(x)
+        h = h0
+        for r in range(self.n_loops):
+            inp = self.step_norms[r](h + self.alpha_inj[r] * h0)
+            inp = inp + self.phi_up[r](F.silu(self.phi_down[r](inp)))
+            cur = inp
+            for blk in self.core:
+                cur = blk(cur)
+            h = h + self.gamma_step[r] * (cur - inp)
+
+        h = self.bank_s.fuse_residual(h, e_s, record_gate_stats=True)
+        h_anc = self.kv_anchor_norm(h)
+        c_kv = fake_quant_int4_hadamard_g32_ste(self.kv_down(h_anc), group_size=self.kv_group_size)
+        k_rope_raw = fake_quant_int8_sym_ste(self.k_rope_down(h_anc)).unsqueeze(1)  # [B, 1, T, rope_dim]
+        k_rope = apply_rope(k_rope_raw, cos_r, sin_r)
+
+        for blk in self.coda:
+            h = blk(h, c_kv, k_rope, cos_r, sin_r)
+        return self.lm_head(self.final_norm(h))
+
+
 def fake_quant_int4_sym_ste(x: torch.Tensor, eps: float = 1e-6) -> torch.Tensor:
     """Symmetric per-token int4 [-7, 7] fake quantization with Straight-Through Estimator (FP32 internal)."""
     xf = x.float()
@@ -760,10 +985,13 @@ class GQA2PostGateAttention(nn.Module):
         v = self.v_proj(x).view(bsz, seqlen, self.n_kv_heads, self.head_dim).transpose(1, 2)
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
-        rep = self.n_heads // self.n_kv_heads
-        k = k.repeat_interleave(rep, dim=1)
-        v = v.repeat_interleave(rep, dim=1)
-        out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=True)
+        try:
+            out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=True, enable_gqa=True)
+        except TypeError:
+            rep = self.n_heads // self.n_kv_heads
+            out = F.scaled_dot_product_attention(
+                q, k.repeat_interleave(rep, dim=1), v.repeat_interleave(rep, dim=1), dropout_p=0.0, is_causal=True
+            )
         out = out.transpose(1, 2).contiguous().view(bsz, seqlen, self.dim)
         return self.o_proj(out * torch.sigmoid(self.gate_proj(x)))
 

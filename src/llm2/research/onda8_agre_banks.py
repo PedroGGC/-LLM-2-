@@ -57,6 +57,32 @@ def hash_causal_ngrams_cpu(
     return hash_causal_ngrams(tok_cur, tok_prev1, tok_prev2, num_entries=num_entries, num_heads=num_heads)
 
 
+def pack_int2_sym_rows(rows: torch.Tensor, eps: float = 1e-6) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pack float rows [N, D] (D % 4 == 0) into real 4x2-bit uint8 [N, D//4] + FP16 scales [N, 1].
+
+    Symmetric 4-level grid {-1.5, -0.5, +0.5, +1.5} * scale -> 2-bit codes {0, 1, 2, 3}.
+    For N=1M, D=128: 32.0 MiB uint8 + 2.0 MiB fp16 scales = 34.0 MiB total (7.53x smaller than FP16).
+    """
+    if rows.ndim != 2 or (rows.shape[1] % 4) != 0:
+        raise ValueError(f"Expected 2D tensor with D divisible by 4, got {tuple(rows.shape)}")
+    rf = rows.detach().float()
+    scale = (rf.abs().amax(dim=-1, keepdim=True).clamp_min(eps)) / 1.5
+    codes = torch.clamp(torch.round(rf / scale + 1.5), 0.0, 3.0).to(torch.uint8)
+    c = codes.view(rows.shape[0], rows.shape[1] // 4, 4)
+    packed = c[..., 0] | (c[..., 1] << 2) | (c[..., 2] << 4) | (c[..., 3] << 6)
+    return packed.contiguous(), scale.to(torch.float16).contiguous()
+
+
+def unpack_int2_sym_rows(packed: torch.Tensor, scales: torch.Tensor, *, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    """Unpack 4x2-bit uint8 [..., D//4] + FP16 scales [..., 1] back to symmetric float values [..., D]."""
+    c0 = (packed & 0x03).to(torch.float32) - 1.5
+    c1 = ((packed >> 2) & 0x03).to(torch.float32) - 1.5
+    c2 = ((packed >> 4) & 0x03).to(torch.float32) - 1.5
+    c3 = ((packed >> 6) & 0x03).to(torch.float32) - 1.5
+    vals = torch.stack([c0, c1, c2, c3], dim=-1).reshape(*packed.shape[:-1], packed.shape[-1] * 4)
+    return (vals * scales.float()).to(dtype=dtype)
+
+
 class BankSOffloadTable(nn.Module):
     """Trainable Bank S table living in Host RAM (default) or resident GPU VRAM for fast Modal training.
 
@@ -97,6 +123,8 @@ class BankSOffloadTable(nn.Module):
             self.host_table: torch.Tensor = init_table
             self.host_acc: torch.Tensor = init_acc
         self._eval_table_fp16: torch.Tensor | None = None
+        self._eval_table_2bit_packed: torch.Tensor | None = None
+        self._eval_table_2bit_scales: torch.Tensor | None = None
         if pin_for_eval and not self.resident_gpu:
             self.prepare_eval_table(use_fp16=torch.cuda.is_available())
 
@@ -117,6 +145,11 @@ class BankSOffloadTable(nn.Module):
         self.last_gate_std: float = 0.0
 
     def host_table_bytes(self) -> int:
+        if self._eval_table_2bit_packed is not None and self._eval_table_2bit_scales is not None:
+            return int(
+                self._eval_table_2bit_packed.numel() * self._eval_table_2bit_packed.element_size()
+                + self._eval_table_2bit_scales.numel() * self._eval_table_2bit_scales.element_size()
+            )
         tbl = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
         return int(tbl.numel() * tbl.element_size())
 
@@ -131,12 +164,31 @@ class BankSOffloadTable(nn.Module):
         self.host_table.copy_(state["host_table"].to(device=self.host_table.device, dtype=self.host_table.dtype))
         self.host_acc.copy_(state["host_acc"].to(device=self.host_acc.device, dtype=self.host_acc.dtype))
         self._eval_table_fp16 = None
+        self._eval_table_2bit_packed = None
+        self._eval_table_2bit_scales = None
 
     def prepare_eval_table(self, *, use_fp16: bool = True) -> None:
         t = self.host_table.detach().to(device="cpu", dtype=torch.float16 if use_fp16 else torch.float32).contiguous()
         if torch.cuda.is_available():
             t = t.pin_memory()
         self._eval_table_fp16 = t
+        self._eval_table_2bit_packed = None
+        self._eval_table_2bit_scales = None
+
+    def prepare_eval_table_2bit(self) -> None:
+        """Pack host_table into real 4x2-bit uint8 + FP16 scales in pinned Host RAM (~34 MiB for 1M x 128)."""
+        packed, scales = pack_int2_sym_rows(self.host_table.detach().to(device="cpu", dtype=torch.float32))
+        if torch.cuda.is_available():
+            packed = packed.pin_memory()
+            scales = scales.pin_memory()
+        self._eval_table_2bit_packed = packed
+        self._eval_table_2bit_scales = scales
+        self._eval_table_fp16 = None
+
+    def export_to_pinned_host_ram_2bit(self) -> None:
+        """Move resident_gpu table to real packed 4x2-bit uint8 pinned Host RAM (0 MiB VRAM, ~34 MiB RAM)."""
+        self.export_to_pinned_host_ram(use_fp16=False)
+        self.prepare_eval_table_2bit()
 
     def export_to_pinned_host_ram(self, *, use_fp16: bool = True) -> None:
         """Move a resident_gpu table back to pinned Host RAM for 0-MiB-VRAM batch=1 inference."""
@@ -166,6 +218,19 @@ class BankSOffloadTable(nn.Module):
 
     def fetch_sequence(self, token_ids: torch.Tensor, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
         """Coalesced torch.unique lookup (Host RAM or resident GPU) -> [B, T, engram_dim]."""
+        if not (self.training and torch.is_grad_enabled()) and self._eval_table_2bit_packed is not None:
+            idx_cpu = self.hash_sequence(token_ids, device="cpu")
+            bsz, seqlen, n_h = idx_cpu.shape
+            uniq_idx, inv = torch.unique(idx_cpu.reshape(-1), return_inverse=True)
+            p_sub = self._eval_table_2bit_packed.index_select(0, uniq_idx)
+            s_sub = self._eval_table_2bit_scales.index_select(0, uniq_idx)  # type: ignore[union-attr]
+            uniq_tbl = unpack_int2_sym_rows(p_sub, s_sub, dtype=dtype)
+            uniq_gpu = uniq_tbl.to(device=device, dtype=dtype, non_blocking=False)
+            inv_gpu = inv.to(device=device, non_blocking=False)
+            self._last_uniq_idx = None
+            self._last_uniq_gpu = None
+            return uniq_gpu.index_select(0, inv_gpu).view(bsz, seqlen, n_h, self.engram_dim).mean(dim=2)
+
         table_dev = self.host_table.device
         idx_tbl = self.hash_sequence(token_ids, device=table_dev)  # [B, T, H]
         bsz, seqlen, n_h = idx_tbl.shape
@@ -238,9 +303,14 @@ class BankSOffloadTable(nn.Module):
         t1 = torch.tensor([[tok_prev1]], dtype=torch.int64)
         t2 = torch.tensor([[tok_prev2]], dtype=torch.int64)
         idx = hash_causal_ngrams_cpu(t0, t1, t2, num_entries=self.num_entries, num_heads=self.num_heads).reshape(-1)
-        src = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
-        # Average H=4 rows on CPU -> transfer only 1 vector [1, 1, engram_dim] (256 bytes in fp16!)
-        vec_cpu = src.index_select(0, idx).float().mean(dim=0).view(1, 1, self.engram_dim).to(dtype=dtype)
+        if self._eval_table_2bit_packed is not None and self._eval_table_2bit_scales is not None:
+            p_rows = self._eval_table_2bit_packed.index_select(0, idx)
+            s_rows = self._eval_table_2bit_scales.index_select(0, idx)
+            vec_cpu = unpack_int2_sym_rows(p_rows, s_rows, dtype=torch.float32).mean(dim=0).view(1, 1, self.engram_dim).to(dtype=dtype)
+        else:
+            src = self._eval_table_fp16 if self._eval_table_fp16 is not None else self.host_table
+            # Average H=4 rows on CPU -> transfer only 1 vector [1, 1, engram_dim] (256 bytes in fp16!)
+            vec_cpu = src.index_select(0, idx).float().mean(dim=0).view(1, 1, self.engram_dim).to(dtype=dtype)
 
         if device.type == "cuda":
             if self._copy_stream is None:
@@ -376,4 +446,6 @@ __all__ = [
     "count_unique_params",
     "hash_causal_ngrams",
     "hash_causal_ngrams_cpu",
+    "pack_int2_sym_rows",
+    "unpack_int2_sym_rows",
 ]
