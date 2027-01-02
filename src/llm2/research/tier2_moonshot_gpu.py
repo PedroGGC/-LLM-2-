@@ -985,13 +985,11 @@ class GQA2PostGateAttention(nn.Module):
         v = self.v_proj(x).view(bsz, seqlen, self.n_kv_heads, self.head_dim).transpose(1, 2)
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
-        try:
-            out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=True, enable_gqa=True)
-        except TypeError:
-            rep = self.n_heads // self.n_kv_heads
-            out = F.scaled_dot_product_attention(
-                q, k.repeat_interleave(rep, dim=1), v.repeat_interleave(rep, dim=1), dropout_p=0.0, is_causal=True
-            )
+        # Keep repeat_interleave: enable_gqa=True silently falls back to unfused MATH on Turing sm_75 (8.36x slower).
+        rep = self.n_heads // self.n_kv_heads
+        k = k.repeat_interleave(rep, dim=1)
+        v = v.repeat_interleave(rep, dim=1)
+        out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=True)
         out = out.transpose(1, 2).contiguous().view(bsz, seqlen, self.dim)
         return self.o_proj(out * torch.sigmoid(self.gate_proj(x)))
 

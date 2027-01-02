@@ -426,4 +426,19 @@ Execução real em **`Modal NVIDIA L4`** (`sm_89`, `24 GiB` VRAM, `48 MiB` L2, `
 
 ---
 
+## Exp #1 — Otimizações Autorais (`1A` Engenharia + `1B` `2KB-KV v2`, `Kaggle 2× T4`, `02/01/2027`)
+
+Execução real em `2× Tesla T4` (`sm_75`, gratuito — Modal congelado em `\$10,26`, relatório `scratch/kaggle_out_exp1/exp1_authorial_opt_report.json`):
+
+- **Parte 1A (Engenharia Pura, `GPU 0`):**
+  - **`Action-Angle CKDA` `B=1` (`9L`, Triton in-place + `CUDA Graph`):** **`1.791,7 → 200,55 μs/camada` (`8,934×` speedup)** e **`478,60 → 59,69 mJ/tok` (`−87,5%` energia NVML = `8,02×` ↓ mJ/tok)** 🏆 *(Triton sem Graph: `1,238×`; erro FP16 acumulado em 9L×8 passos `8,79e-3`, FP32 CPU `9,09e-7`)*.
+  - **`Bank S 4×2-bit uint8` real (`1M × 128`):** **`256,0 → 34,0 MiB`** em Host RAM (**`7,53×` menos RAM**, `0 MiB` VRAM, erro de unpack `2,2e-5`, `b1_prefetch = 494,8 μs` 100% oculto dentro dos `1.805 μs` das 9L CKDA) 🏆.
+  - **`enable_gqa=True` na `sm_75` (`E7`):** **`4,564 ms` vs `0,546 ms` (`0,12×`, `8,36×` MAIS LENTO ❌)** — na Turing `sm_75`, `enable_gqa=True` cai silenciosamente no fallback `MATH` não-fundido. **Revertido** para `repeat_interleave`.
+- **Parte 1B (`2KB-KV v2` vs `v1`, `14,99M` tok `FineWeb-Edu` + `WT-103` OOD, `2× T4`):**
+  - `fusion_super_v1` (`68 B/tok`, `Bank S 34,0 MiB` real, eval OK): **`FW_PPL 250,84`** / **`WT_PPL 978,75`**.
+  - `fusion_super_v2` (`82 B/tok`, `Hadamard-128 + g32 + k_RoPE 8D`, `34,0 MiB` real): `FW_PPL 250,54` (`−0,30`) / `WT_PPL 986,86` (**`+8,11` pior em OOD ❌**).
+  - **Veredito (`KILL` do `2KB-KV v2` `d_rope=8`):** arquivado; manter `fusion_super_v1` (`68 B/tok` + `Bank S 34 MiB` real) para compressão extrema e `fusion_marlin_phi` + `KV-INT8` nos 3L globais para máxima qualidade OOD.
+
+---
+
 > **Histórico anterior:** resultados completos de Lumina-2-9B v1.0 (Ondas 0–4) e Lumina-1-4B v2 foram arquivados em [docs/archive/VALIDATION_LUMINA1_AND_V1.md](docs/archive/VALIDATION_LUMINA1_AND_V1.md) (snapshot integral na tag git archive-pre-cleanup-2026-12-21).
